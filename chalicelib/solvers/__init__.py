@@ -1,0 +1,65 @@
+"""
+Solver registry. ``solve(payload)`` validates the payload, picks the engine named in
+``meta.solver`` and returns a JSON-serializable result dict.
+
+Result shape (all solvers)::
+
+    {
+      "problem_id": ..., "solver": "pulp_cbc", "sense": "minimize",
+      "status": "optimal" | "feasible" | "infeasible" | "unbounded" | "iteration_limit" | "not_solved" | "failed",
+      "success": true,              # status == "optimal"
+      "message": "...",             # solver's own message
+      "fun": 123.4,                 # objective value in the requested sense
+      "x": [...], "variables": {"x0": ...},
+      "constraints": [{"index": 0, "type": "ineq", "value": ..., "violation": 0.0, "satisfied": true}],
+      "max_violation": 0.0, "nit": 12, "runtime_ms": 31.2
+    }
+"""
+import time
+
+from chalicelib.expr import NonLinearError
+from chalicelib.schema import PayloadError, validate_payload
+
+SOLVER_INFO = {
+    "scipy_slsqp": {
+        "description": "Continuous nonlinear programming (SciPy SLSQP). Local optimum; supports exp/log/sqrt/quad etc.",
+        "variable_types": ["continuous"],
+        "linear_only": False,
+        "aliases": ["scipy", "slsqp"],
+        "options": {"maxiter": "int, default 500", "ftol": "float", "scale_objective": "bool, default true"},
+    },
+    "pulp_cbc": {
+        "description": "Linear and mixed-integer linear programming (PuLP + CBC). Global optimum.",
+        "variable_types": ["continuous", "integer", "binary"],
+        "linear_only": True,
+        "aliases": ["pulp", "cbc"],
+        "options": {"time_limit": "seconds, default 25", "mip_gap": "relative gap, e.g. 0.01", "verbose": "bool"},
+    },
+}
+
+__all__ = ["solve", "PayloadError", "NonLinearError", "SOLVER_INFO", "validate_payload"]
+
+
+def _engine(name):
+    if name == "scipy_slsqp":
+        from chalicelib.solvers import scipy_nlp
+        return scipy_nlp.solve
+    if name == "pulp_cbc":
+        from chalicelib.solvers import pulp_lp
+        return pulp_lp.solve
+    raise PayloadError([f"unknown solver {name!r}"])
+
+
+def solve(payload):
+    """Validate and solve. Raises ``PayloadError`` for problems the caller should fix."""
+    problem = validate_payload(payload)
+    started = time.perf_counter()
+    try:
+        result = _engine(problem["meta"]["solver"])(problem)
+    except NonLinearError as e:
+        raise PayloadError([f"{e}"]) from None
+    except (ValueError, IndexError, ZeroDivisionError, KeyError) as e:
+        # Shape mismatches, bad indices, etc. are the caller's to fix.
+        raise PayloadError([f"could not evaluate problem: {type(e).__name__}: {e}"]) from None
+    result["runtime_ms"] = round((time.perf_counter() - started) * 1000, 2)
+    return result
