@@ -1,5 +1,16 @@
 # TASKS
 
+## Done
+
+* `/optimize` dispatches on `meta.solver`: `scipy_slsqp` (NLP) and `pulp_cbc` (LP/MILP), shared safe
+  expression DSL, honours `meta.sense`, normalized result with per-constraint residuals, proper HTTP codes.
+
+## Next solver candidates
+
+1. Fix `algos/djikstra.py` (wrong results) and expose shortest path as a `graph` solver.
+2. More SciPy methods (`trust-constr`, `L-BFGS-B`); multi-start for non-convex NLPs.
+3. Pyomo + Ipopt (container Lambda already prototyped) for large NLPs; D-Wave for QUBO.
+
 ## Create `/solve` Route
 
 1. Accepts either the JSON schema above or a plain sentence.
