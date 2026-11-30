@@ -36,6 +36,15 @@ dynamodb = boto3.resource("dynamodb")
 app.debug = True
 
 
+def json_response(body, status_code=200):
+    return Response(body=body, status_code=status_code, headers={'Content-Type': 'application/json'})
+
+
+def error_response(message, status_code, **extra):
+    return json_response({'error': message, **extra}, status_code)
+
+
+
 @app.route('/test_loading_pyomo', api_key_required=True)
 def test_loading_pyomo():
     lambda_client = boto3.client('lambda')
@@ -48,7 +57,7 @@ def test_loading_pyomo():
         data = json.loads(response['Payload'].read())
         return data
     except Exception as e:
-        return {'error': str(e)}, 500
+        return error_response(str(e), 500)
 
 @app.lambda_function(name='test_loading_scipy_func')
 def test_loading_scipy_func(event, context):
@@ -70,7 +79,7 @@ def test_loading_scipy():
         data = json.loads(response['Payload'].read())
         return data
     except Exception as e:
-        return {'error': str(e)}, 500
+        return error_response(str(e), 500)
 
 
 @app.route('/test_loading_pulp', api_key_required=True)
@@ -101,7 +110,7 @@ def test_loading_dwave():
         data = json.loads(response['Payload'].read())
         return data
     except Exception as e:
-        return {'error': str(e)}, 500
+        return error_response(str(e), 500)
 
 
 class LLM_ENV:
@@ -238,10 +247,10 @@ def llm_endpoint():
         print('data', data)
         err = data.get('error')
         if err:
-            return {'error': err}, 500
+            return error_response(err, 500)
         return data
     except Exception as e:
-        return {'error': str(e)}, 500
+        return error_response(str(e), 500)
 
 #djikstra(destinations_graph, 'Vancouver,Canada', 'Vancouver,Canada')
 
@@ -297,54 +306,80 @@ def unconstrained_optimization_route():
 
 
 
-# TODO (ASAP): Require API key...
+# Invocation mode for /optimize:
+#   "lambda"    -- (default) synchronously invoke the optimal-dev-optimize Lambda, which carries the
+#                  SciPy/PuLP layers.
+#   "inprocess" -- solve inside this process (local `chalice local`, unit tests).
+OPTIMIZE_INVOKE_MODE = os.environ.get('OPTIMIZE_INVOKE_MODE', 'inprocess' if LOCAL else 'lambda')
+OPTIMIZE_FUNCTION_NAME = os.environ.get('OPTIMIZE_FUNCTION_NAME', 'optimal-dev-optimize')
+
+
+def _run_solver(payload):
+    """Solve and wrap the outcome in a plain dict (Lambda return values must be JSON-serializable)."""
+    import traceback
+    from chalicelib.solvers import PayloadError, solve
+    try:
+        return {'ok': True, 'result': solve(payload)}
+    except PayloadError as e:
+        return {'ok': False, 'error_type': 'invalid_payload', 'error': str(e), 'details': e.errors}
+    except Exception as e:  # noqa: BLE001 - report, don't crash the Lambda
+        traceback.print_exc()
+        return {'ok': False, 'error_type': 'internal', 'error': f'{type(e).__name__}: {e}'}
+
 
 @app.lambda_function(name='optimize')
 def optimize(event, context):
-    print('EVENT:', event)
-    payload = event
-    solver_name = payload["meta"]["solver"]
-    if solver_name == "scipy_slsqp":
-        from chalicelib.solver_dispatch import solve_scipy_slsqp
-        res = solve_scipy_slsqp(payload)
-    else:
-        return Response(body={"error": f"Unknown solver {solver_name}"}, status_code=400)
+    print('EVENT:', json.dumps(event)[:2000])
+    return _run_solver(event)
 
-    if type(res) == dict and res['success'] == False:
-        return Response(body={"error": res['message']}, status_code=400)
 
-    return {"status": res.message,
-            "fun": res.fun,
-            "x": res.x.tolist(),
-            "nit": res.nit}
+@app.route('/solvers', methods=['GET'])
+def solvers_route():
+    """List available solvers, their supported variable types and options."""
+    from chalicelib.solvers import SOLVER_INFO
+    from chalicelib.expr import FUNCTION_NAMES
+    return {
+        'solvers': SOLVER_INFO,
+        'functions': sorted(FUNCTION_NAMES),
+        'constraint_types': {'ineq': 'expr >= 0', 'eq': 'expr == 0'},
+        'variable_types': ['continuous', 'integer', 'binary'],
+    }
 
 
 @app.route("/optimize", methods=["POST"], content_types=["application/json"], api_key_required=True)
 def optimize_route():
-    payload = app.current_request.json_body
-    print('payload', payload)
-    if not payload or "meta" not in payload:
-        return Response(body={"error": "Invalid payload"}, status_code=400)
-    if "solver" not in payload["meta"]:
-        return Response(body={"error": "Solver not specified"}, status_code=400)
-    if "parameters" not in payload:
-        return Response(body={"error": "Parameters not specified"}, status_code=400)
-    if "variables" not in payload:
-        return Response(body={"error": "Variables not specified"}, status_code=400)
-    if "constraints" not in payload:
-        return Response(body={"error": "Constraints not specified"}, status_code=400)
-    lambda_client = boto3.client('lambda')
+    from chalicelib.schema import PayloadError, validate_payload
     try:
-        response = lambda_client.invoke(FunctionName='optimal-dev-optimize', InvocationType='RequestResponse',
-                                        Payload=json.dumps(payload, ensure_ascii=False).encode('utf-8'))
-        data = json.loads(response['Payload'].read())
-        print('data', data)
-        err = data.get('error')
-        if err:
-            return {'error': err}, 500
-        return data
-    except Exception as e:
-        return {'error': str(e)}, 500
+        payload = app.current_request.json_body
+    except Exception:  # Chalice raises BadRequestError on malformed JSON
+        return error_response('Request body must be valid JSON', 400)
+
+    # Validate here (pure Python, no NumPy) so bad payloads never cost a solver invocation.
+    try:
+        validate_payload(payload)
+    except PayloadError as e:
+        return error_response('Invalid payload', 400, details=e.errors)
+
+    if OPTIMIZE_INVOKE_MODE == 'inprocess':
+        outcome = _run_solver(payload)
+    else:
+        lambda_client = boto3.client('lambda')
+        try:
+            response = lambda_client.invoke(FunctionName=OPTIMIZE_FUNCTION_NAME, InvocationType='RequestResponse',
+                                            Payload=json.dumps(payload, ensure_ascii=False).encode('utf-8'))
+            outcome = json.loads(response['Payload'].read())
+        except Exception as e:
+            return error_response(f'Failed to invoke solver: {e}', 502)
+        if response.get('FunctionError'):
+            # Unhandled error / timeout inside the solver Lambda.
+            return error_response('Solver function failed', 502, details=outcome)
+
+    if outcome.get('ok'):
+        # Solver outcomes such as "infeasible" are valid answers: 200 with success=false.
+        return json_response(outcome['result'], 200)
+    if outcome.get('error_type') == 'invalid_payload':
+        return error_response(outcome.get('error', 'Invalid payload'), 400, details=outcome.get('details', []))
+    return error_response(outcome.get('error', 'Solver error'), 500)
 
 
 @app.route('/')
