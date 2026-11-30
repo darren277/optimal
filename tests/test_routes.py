@@ -1,11 +1,13 @@
 """"""
 import json
+import os
+
+import pytest
 
 def test_unconstrained_optimization_basic(client):
     response = client.handle_request(
         method='GET',
-        path='/unconstrained_optimization',
-        query_string='a=100&b=2',
+        path='/unconstrained_optimization?a=100&b=2',
         headers={},
         body=''
     )
@@ -17,6 +19,7 @@ def test_unconstrained_optimization_basic(client):
     assert isinstance(data['R_star'], int)
 
 
+@pytest.mark.skipif(not os.environ.get('OPTIMAL_TEST_AWS'), reason='invokes the deployed scipy Lambda; set OPTIMAL_TEST_AWS=1')
 def test_loading_scipy(client):
     response = client.handle_request(method='GET', path='/test_loading_scipy', headers={}, body='')
     assert response['statusCode'] == 200
@@ -41,8 +44,9 @@ def test_loading_sympy(client):
 def test_index_returns_html(client):
     response = client.handle_request(method='GET', path='/', headers={}, body='')
     assert response['statusCode'] == 200
-    assert 'text/html' in response.headers['Content-Type']
-    assert '<!DOCTYPE html>' in response['body'].decode('utf-8')
+    assert 'text/html' in response['headers']['Content-Type']
+    body = response['body']
+    assert '<!doctype html>' in (body.decode('utf-8') if isinstance(body, bytes) else body).lower()
 
 
 def test_llm_endpoint_mocked(client, monkeypatch):
@@ -65,8 +69,7 @@ def test_llm_endpoint_mocked(client, monkeypatch):
 
     response = client.handle_request(
         method='GET',
-        path='/llm_endpoint',
-        query_string='problem_description=Maximize+profit+subject+to+constraints',
+        path='/llm_endpoint?problem_description=Maximize+profit+subject+to+constraints',
         headers={},
         body=''
     )
@@ -74,3 +77,54 @@ def test_llm_endpoint_mocked(client, monkeypatch):
     data = json.loads(response['body'])
     assert 'structured_response' in data
     assert data['structured_response']['classification'] == 'Linear programming'
+
+
+# --- /optimize and /solvers (solved in-process; see conftest.py) -----------------
+
+def _post_optimize(client, payload):
+    return client.handle_request(method='POST', path='/optimize',
+                                 headers={'content-type': 'application/json'}, body=json.dumps(payload))
+
+
+def test_solvers_route(client):
+    response = client.handle_request(method='GET', path='/solvers', headers={}, body='')
+    assert response['statusCode'] == 200
+    data = json.loads(response['body'])
+    assert set(data['solvers']) == {'scipy_slsqp', 'pulp_cbc'}
+
+
+def test_optimize_route_hypertension(client):
+    from tests.test_solvers import hypertension_payload
+    for solver in ('scipy_slsqp', 'pulp_cbc'):
+        response = _post_optimize(client, hypertension_payload(solver))
+        assert response['statusCode'] == 200, response['body']
+        data = json.loads(response['body'])
+        assert data['status'] == 'optimal'
+        assert abs(data['fun'] - -4105.0308) < 1e-2
+        assert len(data['x']) == 8
+
+
+def test_optimize_route_invalid_payload_is_400(client):
+    response = _post_optimize(client, {'meta': {'solver': 'scipy_slsqp'}, 'variables': [],
+                                       'objective': {'expr': 'oops('}})
+    assert response['statusCode'] == 400
+    data = json.loads(response['body'])
+    assert data['error'] == 'Invalid payload'
+    assert any('variables' in d for d in data['details'])
+
+
+def test_optimize_route_nonlinear_for_pulp_is_400(client):
+    payload = {'meta': {'solver': 'pulp_cbc'}, 'variables': [{'name': 'a'}, {'name': 'b'}],
+               'objective': {'expr': 'a * b'}}
+    response = _post_optimize(client, payload)
+    assert response['statusCode'] == 400
+    assert any('nonlinear' in d for d in json.loads(response['body'])['details'])
+
+
+def test_optimize_route_infeasible_is_200_with_status(client):
+    payload = {'meta': {'solver': 'pulp_cbc'}, 'variables': [{'name': 'a', 'lower': 0, 'upper': 1}],
+               'objective': {'expr': 'a'}, 'constraints': [{'type': 'ineq', 'expr': 'a - 5'}]}
+    response = _post_optimize(client, payload)
+    assert response['statusCode'] == 200
+    data = json.loads(response['body'])
+    assert data['status'] == 'infeasible' and data['success'] is False

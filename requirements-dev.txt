@@ -1,0 +1,10 @@
+# Local development / tests only. Solver libraries come from Lambda layers in production
+# (see .chalice/config.json), so they are deliberately NOT in requirements.txt.
+chalice==1.31.3
+boto3
+numpy
+scipy
+# Keep in step with the deployed pulp_layer: PuLP 3+ no longer bundles the CBC binary.
+pulp==2.9.0
+sympy
+pytest
