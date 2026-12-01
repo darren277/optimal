@@ -9,14 +9,12 @@ from datetime import datetime
 
 import boto3 as boto3
 from chalice import Chalice, Response
-from jinja2 import Environment, FileSystemLoader, BaseLoader
 
 
 app = Chalice(app_name="optimal")
 
 cwd = path.dirname(__file__)
-env = Environment(loader=FileSystemLoader(path.join(cwd, 'chalicelib', 'frontend'), encoding='utf8'))
-s3_env = Environment(loader=BaseLoader())
+FRONTEND_DIR = path.join(cwd, 'chalicelib', 'frontend')
 
 USER_DATA_TABLE = 'userdata'
 
@@ -414,9 +412,22 @@ def optimize_route():
     return error_response(outcome.get('error', 'Solver error'), 500)
 
 
+_PAGE_CACHE = {}
+
+
+def _page(name):
+    """Static pages from chalicelib/frontend. They contain no template syntax, so no Jinja2 is needed
+    (Chalice can't always package Jinja2's compiled MarkupSafe dependency when deploying from Windows,
+    and a failed import of app.py takes every Lambda in the app down with it)."""
+    if LOCAL or name not in _PAGE_CACHE:
+        with open(path.join(FRONTEND_DIR, name), 'r', encoding='utf-8') as f:
+            _PAGE_CACHE[name] = f.read()
+    return _PAGE_CACHE[name]
+
+
 @app.route('/')
 def index():
-    html = open(path.join(cwd, 'chalicelib', 'frontend', 'index.html'), 'r', encoding='utf-8').read() if LOCAL else env.get_template('index.html').render()
+    html = _page('index.html')
     return Response(
         body=html,
         headers={'Content-Type': 'text/html', 'Cache-Control': 'no-cache, no-store, must-revalidate', 'Pragma': 'no-cache', 'Expires': '0'},
@@ -425,7 +436,7 @@ def index():
 
 @app.route('/signup')
 def signup():
-    html = open(path.join(cwd, 'chalicelib', 'frontend', 'signup.html'), 'r', encoding='utf-8').read() if LOCAL else env.get_template('signup.html').render()
+    html = _page('signup.html')
     return Response(
         body=html,
         headers={'Content-Type': 'text/html', 'Cache-Control': 'no-cache, no-store, must-revalidate', 'Pragma': 'no-cache', 'Expires': '0'},
@@ -434,7 +445,7 @@ def signup():
 
 @app.route('/login')
 def login():
-    html = open(path.join(cwd, 'chalicelib', 'frontend', 'login.html'), 'r', encoding='utf-8').read() if LOCAL else env.get_template('login.html').render()
+    html = _page('login.html')
     return Response(
         body=html,
         headers={'Content-Type': 'text/html', 'Cache-Control': 'no-cache, no-store, must-revalidate', 'Pragma': 'no-cache', 'Expires': '0'},
@@ -444,7 +455,7 @@ def login():
 
 @app.route('/endpoints')
 def endpoints():
-    html = open(path.join(cwd, 'chalicelib', 'frontend', 'endpoints.html'), 'r', encoding='utf-8').read() if LOCAL else env.get_template('endpoints.html').render()
+    html = _page('endpoints.html')
     return Response(
         body=html,
         headers={'Content-Type': 'text/html', 'Cache-Control': 'no-cache, no-store, must-revalidate', 'Pragma': 'no-cache', 'Expires': '0'},
