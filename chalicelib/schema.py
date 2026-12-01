@@ -53,7 +53,10 @@ SOLVER_ALIASES = {
     "pyscipopt": "scip",
     "scip_minlp": "scip",
 }
-KNOWN_SOLVERS = ("scipy_slsqp", "pulp_cbc", "scip")
+KNOWN_SOLVERS = ("scipy_slsqp", "pulp_cbc", "scip", "graph")
+# meta.solver values that mean "graph"; the value is the algorithm they imply (None = keep meta.algorithm)
+GRAPH_SOLVER_ALIASES = {"graph": None, "shortest_path": None, "dijkstra": "dijkstra", "djikstra": "dijkstra",
+                        "bellman_ford": "bellman_ford", "astar": "astar", "a*": "astar", "bfs": "bfs"}
 SENSES = {"minimize": "minimize", "min": "minimize", "maximize": "maximize", "max": "maximize"}
 VARIABLE_TYPES = ("continuous", "integer", "binary")
 CONSTRAINT_TYPES = ("ineq", "eq")
@@ -330,6 +333,12 @@ def validate_payload(payload):
     if not isinstance(meta, dict):
         raise PayloadError(["meta is required and must be an object"])
     solver = str(meta.get("solver", "")).strip().lower()
+    if solver in GRAPH_SOLVER_ALIASES:
+        from chalicelib.graph import GraphPayloadError, validate_graph_payload
+        try:
+            return validate_graph_payload(payload, algorithm=GRAPH_SOLVER_ALIASES[solver])
+        except GraphPayloadError as e:
+            raise PayloadError(e.errors) from None
     solver = SOLVER_ALIASES.get(solver, solver)
     if not solver:
         errors.append("meta.solver is required")

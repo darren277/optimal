@@ -8,16 +8,18 @@
   `forall`/`where` constraints, label-keyed results.
 * SciPy uses reverse-mode autodiff for exact gradients (falls back to finite differences); linear-problem hint.
 * `scip` solver (pyscipopt) for LP/MILP/NLP/MINLP with global optimality, in its own `optimize_scip` Lambda.
+* `graph` solver: shortest paths with dijkstra / bellman_ford (negative cycles) / astar (checked heuristic) / bfs,
+  pure Python; `algos/djikstra.py` fixed as a wrapper around it.
 * `problem_class` on every result: exact LP/QP/QCQP/NLP (+ mixed-integer) classification, convexity for LP/QP,
   recommended solver and fit hints. Supersedes the OpenAI-based `/llm_endpoint` classifier (candidate to retire,
   or replace with a `/solve` route that translates plain English into a schema server-side).
 
 ## Next solver candidates
 
-1. Fix `algos/djikstra.py` (wrong results) and expose shortest path as a `graph` solver.
-2. More SciPy methods (`trust-constr`, `L-BFGS-B`); multi-start for non-convex NLPs.
-3. Pyomo + Ipopt (container Lambda already prototyped) for large NLPs; D-Wave for QUBO.
-4. OR-Tools CP-SAT for scheduling/routing; LP duals (shadow prices) from PuLP/SCIP.
+1. More SciPy methods (`trust-constr`, `L-BFGS-B`); multi-start for non-convex NLPs.
+2. Pyomo + Ipopt (container Lambda already prototyped) for large NLPs; D-Wave for QUBO.
+3. OR-Tools CP-SAT for scheduling/routing; LP duals (shadow prices) from PuLP/SCIP.
+4. More graph problems: minimum spanning tree, max flow / min cut, bipartite matching.
 
 ## Create `/solve` Route
 
@@ -34,11 +36,6 @@
 ## Callback / Polling Endpoint
 
 1. `/results/{id}` returns status: `QUEUED | RUNNING | SUCCEEDED | FAILED` plus payload.
-
-## Graph‑Specific Module
-
-1. Implement Dijkstra, A*, Bellman‑Ford with NetworkX.
-2. Show JSON input shape: `{ "graph": { "nodes":[...], "edges":[...] }, "source":"A", "target":"B" }`.
 
 ## Tests and Docs
 

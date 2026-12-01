@@ -39,6 +39,19 @@ SOLVER_INFO = {
         "aliases": ["pulp", "cbc"],
         "options": {"time_limit": "seconds, default 25", "mip_gap": "relative gap, e.g. 0.01", "verbose": "bool"},
     },
+    "graph": {
+        "description": "Shortest paths in a weighted graph: dijkstra, bellman_ford (negative weights, cycle "
+                       "detection), astar (node coordinates) or bfs; 'auto' picks. Exact.",
+        "variable_types": [],
+        "linear_only": False,
+        "aliases": ["shortest_path", "dijkstra", "bellman_ford", "astar", "bfs"],
+        "payload": {"graph": {"directed": "bool, default true", "nodes": "ids or {id, x, y} / {id, lat, lon}",
+                              "edges": "[from, to, weight] or {from, to, weight}", "adjacency": "{node: {nbr: weight}}"},
+                    "source": "node", "target": "node, list of nodes, or omitted for all",
+                    "meta.algorithm": "auto | dijkstra | bellman_ford | astar | bfs"},
+        "options": {"heuristic": "euclidean | manhattan | haversine (km)", "heuristic_scale": "float, default 1",
+                    "include_paths": "bool; default true for targets or graphs up to 1000 nodes"},
+    },
     "scip": {
         "description": "LP, MILP, nonlinear and mixed-integer nonlinear programming (SCIP). Global optimum, "
                        "including non-convex problems; slower than pulp_cbc on purely linear models and than "
@@ -69,6 +82,9 @@ def _engine(name):
 def solve(payload):
     """Validate and solve. Raises ``PayloadError`` for problems the caller should fix."""
     problem = validate_payload(payload)
+    if problem.get("kind") == "graph":
+        from chalicelib import graph
+        return graph.solve(problem)
     started = time.perf_counter()
     try:
         result = _engine(problem["meta"]["solver"])(problem)

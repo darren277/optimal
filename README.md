@@ -30,6 +30,7 @@ Pick the engine with `meta.solver`:
 | `scipy_slsqp` | `scipy`, `slsqp` | Continuous nonlinear (NLP, QP via `quad(Q,x)`)  | continuous                        | local   |
 | `pulp_cbc`    | `pulp`, `cbc`    | Linear (LP) and mixed-integer linear (MILP)     | continuous, integer, binary       | global  |
 | `scip`        | `pyscipopt`      | LP, MILP, nonlinear (NLP) and mixed-integer nonlinear (MINLP), incl. non-convex | continuous, integer, binary | global  |
+| `graph`       | `shortest_path`, `dijkstra`, `bellman_ford`, `astar`, `bfs` | Shortest paths in a weighted graph (different payload, see *Shortest paths*) | – | exact |
 
 Rule of thumb: `pulp_cbc` for anything linear (fastest), `scip` when integers meet nonlinear terms or a
 non-convex problem needs the *global* optimum, `scipy_slsqp` for large smooth nonlinear models where a
@@ -176,6 +177,91 @@ Results for blocks are nested by label, and `forall` constraints report a row pe
 SciPy computes exact gradients with built-in reverse-mode autodiff (`"gradients": "autodiff"` in the
 result), so models with a few hundred variables solve in seconds. If a SciPy problem turns out to be
 entirely linear, the result carries a `hint` to use `pulp_cbc`, which is exact and far faster.
+
+### Shortest paths (`graph`)
+
+Graph problems use their own payload instead of variables/objective:
+
+```json
+{
+  "meta": {
+    "problem_id": "road-trip",
+    "solver": "graph",
+    "algorithm": "astar"
+  },
+  "graph": {
+    "directed": false,
+    "nodes": [
+      {
+        "id": "Vancouver",
+        "lat": 49.2827,
+        "lon": -123.1207
+      },
+      {
+        "id": "Seattle",
+        "lat": 47.6062,
+        "lon": -122.3321
+      },
+      {
+        "id": "Portland",
+        "lat": 45.5152,
+        "lon": -122.6784
+      },
+      {
+        "id": "Spokane",
+        "lat": 47.6588,
+        "lon": -117.426
+      }
+    ],
+    "edges": [
+      [
+        "Vancouver",
+        "Seattle",
+        230
+      ],
+      [
+        "Seattle",
+        "Portland",
+        280
+      ],
+      [
+        "Vancouver",
+        "Spokane",
+        650
+      ],
+      [
+        "Spokane",
+        "Portland",
+        560
+      ]
+    ]
+  },
+  "source": "Vancouver",
+  "target": "Portland"
+}
+```
+
+* **graph** – `directed` (default `true`; `false` adds every edge both ways), `edges` as `[from, to, weight]`
+  or `{"from", "to", "weight"}` (weight defaults to 1) or an `adjacency` object `{node: {neighbour: weight}}`.
+  `nodes` is optional unless you need coordinates (`x`/`y`, or `lat`/`lon` in degrees).
+* **target** – a node, a list of nodes, or omitted for every node reachable from `source`.
+* **meta.algorithm** – `auto` (default: `bfs` if unweighted, `bellman_ford` if any weight is negative,
+  else `dijkstra`), `dijkstra`, `bellman_ford` (reports a reachable negative cycle as `unbounded` with
+  the cycle), `astar`, or `bfs` (fewest hops). `meta.solver` may also name the algorithm directly.
+* **A\*** uses straight-line distance (`euclidean`, `manhattan`, or `haversine` km for lat/lon;
+  `options.heuristic` / `options.heuristic_scale`). It is only exact when no edge is shorter than that
+  distance, so this is checked first; if it fails the solver uses Dijkstra and says why in `notes`.
+
+```json
+{"status": "optimal", "algorithm": "astar", "heuristic": "haversine", "fun": 510.0, "path": ["Vancouver", "Seattle", "Portland"], "nodes_explored": 3}
+```
+
+A single target returns `fun` (distance) and `path`; several targets, or every node of a graph with up
+to 1000 nodes, return `paths`; larger all-node queries return `distances` plus `predecessors` to stay
+under Lambda's 6 MB response limit (`options.include_paths` overrides). Unreachable targets give
+`"status": "infeasible"`. Pure Python: about 2.5 s for 100k nodes / 500k edges; API Gateway's 10 MB
+request limit is the practical ceiling (~400k edges). A round trip through *every* stop is a travelling
+salesman problem, not a shortest path – model that with `pulp_cbc` and binary edge variables.
 
 ## How to Use
 
