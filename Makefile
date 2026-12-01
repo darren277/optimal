@@ -65,24 +65,6 @@ list-resources:
 	aws apigateway get-resources --rest-api-id $(REST_API_ID)
 
 
-
-SECRET_SUFFIX=5kW6yx
-#SECRET_SUFFIX=*
-
-SECRET_ARN=arn:aws:secretsmanager:$(AWS_REGION):$(AWS_ACCOUNT_ID):secret:OPTIMAL_OPENAI_API_KEY-$(SECRET_SUFFIX)
-
-SECRETS_STATEMENT={"Effect": "Allow", "Action": "secretsmanager:GetSecretValue", "Resource": "$(SECRET_ARN)"}
-LOG_STATEMENT={"Effect": "Allow", "Action": ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"], "Resource": "arn:aws:logs:$(AWS_REGION):$(AWS_ACCOUNT_ID):*"}
-POLICY='{"Version": "2012-10-17", "Statement": [$(SECRETS_STATEMENT), $(LOG_STATEMENT)]}'
-
-
-update-llm-role:
-	aws iam put-role-policy --role-name optimal-dev-llm_endpoint_func --policy-name optimal-dev-llm_endpoint_func --policy-document $(POLICY)
-
-attach-role-to-func:
-	aws lambda update-function-configuration --function-name optimal-dev-llm_endpoint_func --role arn:aws:iam::160751179089:role/optimal-dev-llm_endpoint_func
-
-
 REPOSITORY_URI=$(AWS_ACCOUNT_ID).dkr.ecr.$(AWS_REGION).amazonaws.com/$(ECR_REPOSITORY_NAME)
 DWAVE_FUNC_NAME=optimal-dev-test_loading_dwave_func
 PYOMO_FUNC_NAME=optimal-dev-test_loading_pyomo_func
