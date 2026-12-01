@@ -16,6 +16,18 @@ create-pyomo-layer:
 create-sympy-layer:
 	aws lambda publish-layer-version --layer-name sympy_layer --zip-file fileb://sympy_layer.zip
 
+# SCIP (pyscipopt bundles the SCIP libraries) + NumPy, for the optimize_scip Lambda (~110 MB unzipped).
+# Downloads Linux wheels for Lambda's Python 3.12 runtime, so it works from Windows too.
+SCIP_LAYER_DIR=scip_layer_build
+build-scip-layer:
+	python -c "import shutil; shutil.rmtree('$(SCIP_LAYER_DIR)', ignore_errors=True)"
+	pip install --platform manylinux_2_28_x86_64 --platform manylinux2014_x86_64 --implementation cp --python-version 3.12 --only-binary=:all: --target $(SCIP_LAYER_DIR)/python pyscipopt numpy
+	python -c "import pathlib, shutil; [shutil.rmtree(p) for p in pathlib.Path('$(SCIP_LAYER_DIR)').rglob('tests') if p.is_dir()]"
+	cd $(SCIP_LAYER_DIR) && python -m zipfile -c ../scip_layer.zip python
+
+create-scip-layer:
+	aws lambda publish-layer-version --layer-name scip_layer --zip-file fileb://scip_layer.zip --compatible-runtimes python3.12
+
 create-custom-scipy-layer:
 	aws lambda publish-layer-version --layer-name custom_scipy_layer --zip-file fileb://custom_scipy_layer.zip
 
