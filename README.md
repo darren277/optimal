@@ -29,6 +29,12 @@ Pick the engine with `meta.solver`:
 | ------------- | ---------------- | ----------------------------------------------- | --------------------------------- | ------- |
 | `scipy_slsqp` | `scipy`, `slsqp` | Continuous nonlinear (NLP, QP via `quad(Q,x)`)  | continuous                        | local   |
 | `pulp_cbc`    | `pulp`, `cbc`    | Linear (LP) and mixed-integer linear (MILP)     | continuous, integer, binary       | global  |
+| `scip`        | `pyscipopt`      | LP, MILP, nonlinear (NLP) and mixed-integer nonlinear (MINLP), incl. non-convex | continuous, integer, binary | global  |
+
+Rule of thumb: `pulp_cbc` for anything linear (fastest), `scip` when integers meet nonlinear terms or a
+non-convex problem needs the *global* optimum, `scipy_slsqp` for large smooth nonlinear models where a
+local optimum is fine. SCIP results add `gap`, `dual_bound` (a proven bound on the best possible
+objective) and `nodes`; with `"status": "feasible"` (time/gap limit) the gap says how close it got.
 
 ```json
 {
@@ -55,7 +61,7 @@ Pick the engine with `meta.solver`:
   `pi`, `e`, the functions `sum dot quad exp log log10 sqrt abs sin cos square len`, and generator
   sums over sets (see *Indexed models*). `pulp_cbc` rejects anything nonlinear with a 400 that says so.
 * **initial_guess** (SciPy only, optional) – defaults to the midpoint of each variable's bounds.
-* **options** – SciPy: `maxiter`, `ftol`, `scale_objective`, `autodiff` (default true); PuLP:
+* **options** – SciPy: `maxiter`, `ftol`, `scale_objective`, `autodiff` (default true); PuLP and SCIP:
   `time_limit` (s, default 25 – API Gateway times out at 29 s), `mip_gap`, `verbose`.
 
 **Responses.** `400` for an invalid payload (`details` lists every problem found), `200` for any solver
@@ -235,6 +241,16 @@ the layer's CBC binary is read-only and may have lost its exec bit (zips built o
 
 The `optimize` Lambda needs **both** the SciPy (Klayers) and `pulp_layer` layers; a function-level
 `layers` list in `.chalice/config.json` replaces the stage-level one rather than adding to it.
+
+`scip` requests run in a separate `optimize_scip` Lambda, because SciPy + PuLP already use most of the
+250 MB unzipped layer limit. Build and publish its layer (pyscipopt bundles SCIP itself, plus NumPy;
+about 110 MB unzipped / 33 MB zipped) before deploying:
+
+```shell
+make build-scip-layer      # downloads Linux wheels for Python 3.12, works from Windows
+make create-scip-layer     # note the version; update the ARN in .chalice/config.json if it isn't :1
+chalice deploy
+```
 
 ## POSTMAN
 

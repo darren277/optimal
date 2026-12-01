@@ -7,13 +7,14 @@
 * Indexed models: `sets`, indexed variable blocks, label-keyed parameters, generator sums with `if` filters,
   `forall`/`where` constraints, label-keyed results.
 * SciPy uses reverse-mode autodiff for exact gradients (falls back to finite differences); linear-problem hint.
+* `scip` solver (pyscipopt) for LP/MILP/NLP/MINLP with global optimality, in its own `optimize_scip` Lambda.
 
 ## Next solver candidates
 
-1. SCIP via `pyscipopt`: LP/MILP plus MINLP and global non-convex NLP.
-2. Fix `algos/djikstra.py` (wrong results) and expose shortest path as a `graph` solver.
-3. More SciPy methods (`trust-constr`, `L-BFGS-B`); multi-start for non-convex NLPs.
-4. Pyomo + Ipopt (container Lambda already prototyped) for large NLPs; D-Wave for QUBO.
+1. Fix `algos/djikstra.py` (wrong results) and expose shortest path as a `graph` solver.
+2. More SciPy methods (`trust-constr`, `L-BFGS-B`); multi-start for non-convex NLPs.
+3. Pyomo + Ipopt (container Lambda already prototyped) for large NLPs; D-Wave for QUBO.
+4. OR-Tools CP-SAT for scheduling/routing; LP duals (shadow prices) from PuLP/SCIP.
 
 ## Create `/solve` Route
 
