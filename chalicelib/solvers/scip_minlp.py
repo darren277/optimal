@@ -12,7 +12,7 @@ import numpy as np
 
 from chalicelib.expr import evaluate
 from chalicelib.solvers.backends import NumpyBackend, ScipBackend
-from chalicelib.solvers.common import FEASIBILITY_TOL, build_env, constraint_rows, make_result
+from chalicelib.solvers.common import FEASIBILITY_TOL, attach_sensitivity, build_env, constraint_rows, make_result
 
 DEFAULT_TIME_LIMIT_S = 25  # API Gateway gives up after 29s on synchronous calls
 
@@ -48,8 +48,11 @@ def solve(problem):
 
     # --- constraints -------------------------------------------------------------------
     n_rows, constant_violation = 0, None
+    row_cons = []        # per constraint entry: SCIP constraint objects (None for constant rows)
+    all_linear = True
     for i, c in enumerate(problem["constraints"]):
         rows, labels = constraint_rows(problem, c, env, backend)
+        row_cons.append([])
         for j, row in enumerate(rows):
             row = backend._plain(row)
             if not backend._is_expr(row):
@@ -59,9 +62,11 @@ def solve(problem):
                 if bad and constant_violation is None:
                     where = f" [{labels[j]}]" if labels[j] else ""
                     constant_violation = f"constraint {c.get('name') or i}{where} is {value:g} regardless of the variables"
+                row_cons[-1].append(None)
                 continue
+            all_linear = all_linear and _is_linear(row, pyscipopt)
             cons = row >= 0 if c["type"] == "ineq" else row == 0
-            model.addCons(cons, name=f"c{i}_{j}")
+            row_cons[-1].append(model.addCons(cons, name=f"c{i}_{j}"))
             n_rows += 1
 
     if constant_violation:
@@ -85,6 +90,13 @@ def solve(problem):
         t = model.addVar(name="objective_epigraph", lb=None, ub=None)
         model.addCons(t >= objective if sense == "minimize" else t <= objective, name="objective")
         model.setObjective(t, sense)
+
+    is_lp = (all_linear and not epigraph and all(t == "continuous" for t in flat["type"]))
+    if is_lp:
+        # LP duals are only available when SCIP solves the original LP (no presolve/propagation rewriting it).
+        model.setPresolve(pyscipopt.SCIP_PARAMSETTING.OFF)
+        model.setHeuristics(pyscipopt.SCIP_PARAMSETTING.OFF)
+        model.disablePropagation()
 
     model.optimize()
 
@@ -117,4 +129,12 @@ def solve(problem):
         extra["gap"] = None if not np.isfinite(gap) else float(gap)
         dual = model.getDualbound()
         extra["dual_bound"] = None if not np.isfinite(dual) else float(dual)
-    return make_result(problem, status=status, message=message, x=x, fun=fun, extra=extra)
+    result = make_result(problem, status=status, message=message, x=x, fun=fun, extra=extra)
+    if is_lp and status == "optimal":
+        # Empirically (checked by re-solving in tests): relaxation value = -dual when minimizing, +dual when
+        # maximizing; reduced costs are already "objective change per unit increase".
+        sign = 1.0 if sense == "maximize" else -1.0
+        shadow = [[sign * model.getDualsolLinear(cons) if cons is not None else 0.0 for cons in conss]
+                  for conss in row_cons]
+        attach_sensitivity(result, problem, shadow, [model.getVarRedcost(v) for v in xs])
+    return result

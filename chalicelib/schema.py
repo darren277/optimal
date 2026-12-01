@@ -52,11 +52,24 @@ SOLVER_ALIASES = {
     "cbc": "pulp_cbc",
     "pyscipopt": "scip",
     "scip_minlp": "scip",
+    "trust-constr": "scipy_trust_constr",
+    "trust_constr": "scipy_trust_constr",
+    "scipy_trust-constr": "scipy_trust_constr",
+    "lbfgsb": "scipy_lbfgsb",
+    "l-bfgs-b": "scipy_lbfgsb",
+    "scipy_l-bfgs-b": "scipy_lbfgsb",
 }
-KNOWN_SOLVERS = ("scipy_slsqp", "pulp_cbc", "scip", "graph")
-# meta.solver values that mean "graph"; the value is the algorithm they imply (None = keep meta.algorithm)
-GRAPH_SOLVER_ALIASES = {"graph": None, "shortest_path": None, "dijkstra": "dijkstra", "djikstra": "dijkstra",
-                        "bellman_ford": "bellman_ford", "astar": "astar", "a*": "astar", "bfs": "bfs"}
+KNOWN_SOLVERS = ("scipy_slsqp", "scipy_trust_constr", "scipy_lbfgsb", "pulp_cbc", "scip", "graph")
+# meta.solver values that mean "graph": (problem, algorithm) they imply; None = take it from meta
+GRAPH_SOLVER_ALIASES = {
+    "graph": (None, None), "shortest_path": ("shortest_path", None),
+    "dijkstra": ("shortest_path", "dijkstra"), "djikstra": ("shortest_path", "dijkstra"),
+    "bellman_ford": ("shortest_path", "bellman_ford"), "astar": ("shortest_path", "astar"),
+    "a*": ("shortest_path", "astar"), "bfs": ("shortest_path", "bfs"),
+    "mst": ("mst", None), "minimum_spanning_tree": ("mst", None), "spanning_tree": ("mst", None),
+    "max_flow": ("max_flow", None), "maxflow": ("max_flow", None), "min_cut": ("max_flow", None),
+    "assignment": ("assignment", None), "matching": ("assignment", None),
+}
 SENSES = {"minimize": "minimize", "min": "minimize", "maximize": "maximize", "max": "maximize"}
 VARIABLE_TYPES = ("continuous", "integer", "binary")
 CONSTRAINT_TYPES = ("ineq", "eq")
@@ -336,7 +349,8 @@ def validate_payload(payload):
     if solver in GRAPH_SOLVER_ALIASES:
         from chalicelib.graph import GraphPayloadError, validate_graph_payload
         try:
-            return validate_graph_payload(payload, algorithm=GRAPH_SOLVER_ALIASES[solver])
+            problem_kind, algorithm = GRAPH_SOLVER_ALIASES[solver]
+            return validate_graph_payload(payload, algorithm=algorithm, problem=problem_kind)
         except GraphPayloadError as e:
             raise PayloadError(e.errors) from None
     solver = SOLVER_ALIASES.get(solver, solver)
@@ -502,9 +516,18 @@ def validate_payload(payload):
         errors.append("options must be an object")
         options = {}
 
-    if solver == "scipy_slsqp" and any(b["type"] != "continuous" for b in blocks):
-        errors.append("scipy_slsqp only handles continuous variables; use solver 'pulp_cbc' (linear) or "
+    if solver.startswith("scipy_") and any(b["type"] != "continuous" for b in blocks):
+        errors.append(f"{solver} only handles continuous variables; use solver 'pulp_cbc' (linear) or "
                       "'scip' (nonlinear) for integer/binary variables")
+    if solver == "scipy_lbfgsb" and constraints:
+        errors.append("scipy_lbfgsb handles variable bounds only; move constraints into bounds or use "
+                      "'scipy_slsqp' / 'scipy_trust_constr'")
+    if "multi_start" in options:
+        ms = options["multi_start"]
+        if not isinstance(ms, int) or isinstance(ms, bool) or not 1 <= ms <= 100:
+            errors.append("options.multi_start must be an integer from 1 to 100")
+        elif not solver.startswith("scipy_"):
+            errors.append("options.multi_start applies to the scipy_* solvers (pulp_cbc and scip are already global)")
 
     if errors:
         raise PayloadError(errors)

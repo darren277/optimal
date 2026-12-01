@@ -13,7 +13,7 @@ import numpy as np
 
 from chalicelib.expr import evaluate
 from chalicelib.solvers.backends import PulpBackend
-from chalicelib.solvers.common import build_env, constraint_rows, make_result
+from chalicelib.solvers.common import attach_sensitivity, build_env, constraint_rows, make_result
 
 DEFAULT_TIME_LIMIT_S = 25  # API Gateway gives up after 29s on synchronous calls
 _TMP_CBC = "/tmp/cbc"
@@ -86,8 +86,10 @@ def solve(problem):
     prob += objective if isinstance(objective, (pulp.LpAffineExpression, pulp.LpVariable)) else pulp.LpAffineExpression(constant=float(objective))
 
     n_rows = 0
+    row_names = []  # per constraint entry: the PuLP row names it produced
     for i, c in enumerate(problem["constraints"]):
         rows, _ = constraint_rows(problem, c, env, backend)
+        row_names.append([f"c{i}_{j}" for j in range(len(rows))])
         for j, row in enumerate(rows):
             if not isinstance(row, (pulp.LpAffineExpression, pulp.LpVariable)):
                 row = pulp.LpAffineExpression(constant=float(row))
@@ -102,7 +104,7 @@ def solve(problem):
     has_solution = status in ("optimal", "feasible") and all(v.varValue is not None for v in lp_vars)
     x = [v.varValue for v in lp_vars] if has_solution else None
     fun = pulp.value(prob.objective) if has_solution else None
-    return make_result(
+    result = make_result(
         problem,
         status=status,
         message=message,
@@ -114,3 +116,9 @@ def solve(problem):
             "is_mip": any(t != "continuous" for t in flat["type"]),
         },
     )
+    if status == "optimal" and not result["is_mip"]:
+        # PuLP's pi is d(objective)/d(rhs); relaxing "row >= 0" by one unit lowers the rhs, so negate.
+        shadow = [[-(prob.constraints[name].pi or 0.0) if name in prob.constraints else 0.0 for name in names]
+                  for names in row_names]
+        attach_sensitivity(result, problem, shadow, [v.dj for v in lp_vars])
+    return result

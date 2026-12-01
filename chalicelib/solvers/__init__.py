@@ -30,7 +30,27 @@ SOLVER_INFO = {
         "variable_types": ["continuous"],
         "linear_only": False,
         "aliases": ["scipy", "slsqp"],
-        "options": {"maxiter": "int, default 500", "ftol": "float", "scale_objective": "bool, default true"},
+        "options": {"maxiter": "int, default 500", "ftol": "float", "scale_objective": "bool, default true",
+                    "multi_start": "int 1-100: extra random starts within bounds, best feasible kept",
+                    "seed": "int, for reproducible multi-start", "time_limit": "seconds for multi-start, default 20"},
+    },
+    "scipy_trust_constr": {
+        "description": "Continuous nonlinear programming (SciPy trust-constr, interior point / trust region). "
+                       "Local optimum; often more robust than SLSQP on hard constrained problems.",
+        "variable_types": ["continuous"],
+        "linear_only": False,
+        "aliases": ["trust-constr", "trust_constr"],
+        "options": {"maxiter": "int, default 1000", "gtol": "float", "multi_start": "as scipy_slsqp",
+                    "seed": "int", "time_limit": "seconds, default 20"},
+    },
+    "scipy_lbfgsb": {
+        "description": "Bound-constrained nonlinear optimization (SciPy L-BFGS-B): no constraints, only variable "
+                       "bounds; scales to many thousands of variables. Local optimum.",
+        "variable_types": ["continuous"],
+        "linear_only": False,
+        "aliases": ["lbfgsb", "l-bfgs-b"],
+        "options": {"maxiter": "int, default 15000", "gtol": "float", "multi_start": "as scipy_slsqp",
+                    "seed": "int", "time_limit": "seconds, default 20"},
     },
     "pulp_cbc": {
         "description": "Linear and mixed-integer linear programming (PuLP + CBC). Global optimum.",
@@ -67,7 +87,7 @@ __all__ = ["solve", "PayloadError", "NonLinearError", "SOLVER_INFO", "validate_p
 
 
 def _engine(name):
-    if name == "scipy_slsqp":
+    if name.startswith("scipy_"):
         from chalicelib.solvers import scipy_nlp
         return scipy_nlp.solve
     if name == "pulp_cbc":

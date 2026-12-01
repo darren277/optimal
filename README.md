@@ -28,9 +28,11 @@ Pick the engine with `meta.solver`:
 | Solver        | Aliases          | Problem types                                   | Variable types                    | Optimum |
 | ------------- | ---------------- | ----------------------------------------------- | --------------------------------- | ------- |
 | `scipy_slsqp` | `scipy`, `slsqp` | Continuous nonlinear (NLP, QP via `quad(Q,x)`)  | continuous                        | local   |
+| `scipy_trust_constr` | `trust-constr` | Continuous nonlinear; more robust on hard constrained problems | continuous | local |
+| `scipy_lbfgsb` | `l-bfgs-b`      | Bound-constrained nonlinear (no constraints); thousands of variables | continuous | local |
 | `pulp_cbc`    | `pulp`, `cbc`    | Linear (LP) and mixed-integer linear (MILP)     | continuous, integer, binary       | global  |
 | `scip`        | `pyscipopt`      | LP, MILP, nonlinear (NLP) and mixed-integer nonlinear (MINLP), incl. non-convex | continuous, integer, binary | global  |
-| `graph`       | `shortest_path`, `dijkstra`, `bellman_ford`, `astar`, `bfs` | Shortest paths in a weighted graph (different payload, see *Shortest paths*) | – | exact |
+| `graph`       | `shortest_path`, `dijkstra`, `bellman_ford`, `astar`, `bfs`, `mst`, `max_flow`, `assignment` | Shortest paths, spanning trees, max flow / min cut, bipartite assignment (graph payload, see *Graph problems*) | – | exact |
 
 Rule of thumb: `pulp_cbc` for anything linear (fastest), `scip` when integers meet nonlinear terms or a
 non-convex problem needs the *global* optimum, `scipy_slsqp` for large smooth nonlinear models where a
@@ -62,8 +64,11 @@ objective) and `nodes`; with `"status": "feasible"` (time/gap limit) the gap say
   `pi`, `e`, the functions `sum dot quad exp log log10 sqrt abs sin cos square len`, and generator
   sums over sets (see *Indexed models*). `pulp_cbc` rejects anything nonlinear with a 400 that says so.
 * **initial_guess** (SciPy only, optional) – defaults to the midpoint of each variable's bounds.
-* **options** – SciPy: `maxiter`, `ftol`, `scale_objective`, `autodiff` (default true); PuLP and SCIP:
-  `time_limit` (s, default 25 – API Gateway times out at 29 s), `mip_gap`, `verbose`.
+* **options** – SciPy (all three): `maxiter`, `multi_start` (1–100: extra random starts inside the
+  bounds; the best feasible result is kept and `multi_start` in the result lists the distinct local optima
+  found), `seed`, `time_limit` (multi-start budget, default 20 s), `autodiff` (default true); SLSQP also
+  `ftol`, `scale_objective`; trust-constr / L-BFGS-B `gtol`. PuLP and SCIP: `time_limit` (s, default 25 –
+  API Gateway times out at 29 s), `mip_gap`, `verbose`.
 
 **Responses.** `400` for an invalid payload (`details` lists every problem found), `200` for any solver
 outcome, including `infeasible`/`unbounded`, and `500`/`502` for server or Lambda failures:
@@ -80,6 +85,13 @@ outcome, including `infeasible`/`unbounded`, and `500`/`502` for server or Lambd
 
 `status` is one of `optimal`, `feasible` (MILP stopped at a time/gap limit with an incumbent),
 `infeasible`, `unbounded`, `iteration_limit`, `not_solved`, `failed`.
+**LP sensitivity.** For continuous LPs solved by `pulp_cbc` or `scip`, each constraint report gets a
+`shadow_price` (one per row for `forall` constraints): the change in the optimal objective if that row is
+relaxed by one unit (`expr >= -1` instead of `>= 0`; for `budget - cost·x >= 0` that's the value of one
+more unit of budget). `reduced_costs` (shaped like `variables`) give the objective change per unit increase
+of each variable. Both are local: valid for small changes around the optimum. The test suite checks
+every one against an actual re-solve.
+
 Every result also carries **`problem_class`**, computed exactly from the schema (no LLM): the type
 (`LP`, `QP`, `QCQP`, `NLP`, or `MILP`/`MIQP`/`MIQCQP`/`MINLP` with integer variables), objective and
 constraint degree, which variables are integer, `convex` (exact for continuous LPs and QPs via the
@@ -178,7 +190,7 @@ SciPy computes exact gradients with built-in reverse-mode autodiff (`"gradients"
 result), so models with a few hundred variables solve in seconds. If a SciPy problem turns out to be
 entirely linear, the result carries a `hint` to use `pulp_cbc`, which is exact and far faster.
 
-### Shortest paths (`graph`)
+### Graph problems (`graph`)
 
 Graph problems use their own payload instead of variables/objective:
 
@@ -262,6 +274,24 @@ under Lambda's 6 MB response limit (`options.include_paths` overrides). Unreacha
 `"status": "infeasible"`. Pure Python: about 2.5 s for 100k nodes / 500k edges; API Gateway's 10 MB
 request limit is the practical ceiling (~400k edges). A round trip through *every* stop is a travelling
 salesman problem, not a shortest path – model that with `pulp_cbc` and binary edge variables.
+
+#### Spanning trees, max flow, assignment
+
+The same graph payload with `meta.solver` (or `meta.problem`) set to:
+
+* **`mst`** – minimum spanning tree (Kruskal); edges treated as undirected; a disconnected graph gives a
+  spanning forest. `options.maximize` for a maximum spanning tree. No `source`/`target`.
+  `{"meta": {"solver": "mst"}, "graph": {"directed": false, "edges": [["hq", "a", 4], ["hq", "b", 1], ["a", "b", 2], ["b", "c", 5], ["a", "c", 3]]}}` → `fun` 6, `tree` [["hq", "b", 1.0], ["a", "b", 2.0], ["a", "c", 3.0]]
+* **`max_flow`** – maximum flow from `source` to `target` with edge weights as capacities (Dinic);
+  `directed: false` gives capacity both ways. Returns `flows` and the `min_cut` (its `edges` are the
+  bottleneck; their capacity equals the flow).
+  `{"meta": {"solver": "max_flow"}, "graph": {"edges": [["s", "a", 10], ["s", "b", 5], ["a", "b", 15], ["a", "t", 10], ["b", "t", 10]]}, "source": "s", "target": "t"}` → `fun` 15, `min_cut.edges` [["s", "a", 10.0], ["s", "b", 5.0]]
+* **`assignment`** – one-to-one pairing of left items (edge sources, e.g. workers) with right items (edge
+  targets, e.g. tasks): as many pairs as possible, then minimum total cost (`options.maximize` for
+  maximum total value). Missing edges are forbidden pairs. `options.left` names the left side explicitly.
+  `{"meta": {"solver": "assignment"}, "graph": {"edges": [["ann", "am", 3], ["ann", "pm", 1], ["bob", "am", 2], ["bob", "pm", 4]]}}` → `fun` 3, `assignment` {"ann": "pm", "bob": "am"}
+
+Sizes: max flow ~2.7 s for 50k nodes / 250k edges, MST under 1 s, assignment 1000×1000 in ~0.6 s.
 
 ## How to Use
 

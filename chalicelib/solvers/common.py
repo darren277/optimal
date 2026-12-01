@@ -135,3 +135,29 @@ def make_result(problem, *, status, message, x=None, fun=None, nit=None, extra=N
     if extra:
         result.update(extra)
     return result
+
+
+def nest_by_block(problem, flat_values):
+    """Flat per-variable values -> {block name: scalar or nested-by-label dict}, like result["variables"]."""
+    return {b["name"]: _nested(list(flat_values[b["offset"]:b["offset"] + b["size"]]), b["index"], problem.get("sets", {}))
+            for b in problem["variables"]}
+
+
+def attach_sensitivity(result, problem, shadow_rows, reduced_costs):
+    """
+    Add LP sensitivity to a result.
+
+    shadow_rows[i] lists, for constraint entry i, each row's change in the optimal objective if that row is
+    relaxed by one unit (expr >= -1 instead of expr >= 0; expr == -1 for equalities). reduced_costs is the
+    objective change per unit increase of each (flat) variable from its optimal value.
+    """
+    def clean(v):
+        return 0.0 if v is None or abs(v) < 1e-12 else float(v)
+
+    for entry, rows in zip(result.get("constraints") or [], shadow_rows):
+        prices = [clean(v) for v in rows]
+        entry["shadow_price"] = prices[0] if len(prices) == 1 else prices
+    result["reduced_costs"] = nest_by_block(problem, [clean(v) for v in reduced_costs])
+    result["sensitivity"] = ("shadow_price: objective change if a constraint is relaxed by one unit; reduced_costs: "
+                             "objective change per unit increase of a variable. Valid for small changes around "
+                             "this optimum (LPs only).")

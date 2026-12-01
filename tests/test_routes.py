@@ -90,7 +90,7 @@ def test_solvers_route(client):
     response = client.handle_request(method='GET', path='/solvers', headers={}, body='')
     assert response['statusCode'] == 200
     data = json.loads(response['body'])
-    assert set(data['solvers']) == {'scipy_slsqp', 'pulp_cbc', 'scip', 'graph'}
+    assert set(data['solvers']) == {'scipy_slsqp', 'scipy_trust_constr', 'scipy_lbfgsb', 'pulp_cbc', 'scip', 'graph'}
 
 
 def test_optimize_route_hypertension(client):

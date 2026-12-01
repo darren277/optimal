@@ -10,16 +10,18 @@
 * `scip` solver (pyscipopt) for LP/MILP/NLP/MINLP with global optimality, in its own `optimize_scip` Lambda.
 * `graph` solver: shortest paths with dijkstra / bellman_ford (negative cycles) / astar (checked heuristic) / bfs,
   pure Python; `algos/djikstra.py` fixed as a wrapper around it.
+* Graph: minimum/maximum spanning tree (Kruskal), max flow / min cut (Dinic), bipartite assignment.
+* LP sensitivity: shadow prices and reduced costs from PuLP and SCIP, verified against re-solves.
+* SciPy `trust-constr` and `L-BFGS-B` alongside SLSQP; `options.multi_start` for non-convex problems.
 * `problem_class` on every result: exact LP/QP/QCQP/NLP (+ mixed-integer) classification, convexity for LP/QP,
   recommended solver and fit hints. Supersedes the OpenAI-based `/llm_endpoint` classifier (candidate to retire,
   or replace with a `/solve` route that translates plain English into a schema server-side).
 
 ## Next solver candidates
 
-1. More SciPy methods (`trust-constr`, `L-BFGS-B`); multi-start for non-convex NLPs.
+1. OR-Tools CP-SAT for scheduling/rostering (needs its own Lambda + layer, like SCIP).
 2. Pyomo + Ipopt (container Lambda already prototyped) for large NLPs; D-Wave for QUBO.
-3. OR-Tools CP-SAT for scheduling/routing; LP duals (shadow prices) from PuLP/SCIP.
-4. More graph problems: minimum spanning tree, max flow / min cut, bipartite matching.
+3. TSP / vehicle routing example (MILP with subtour elimination, or OR-Tools routing).
 
 ## Create `/solve` Route
 

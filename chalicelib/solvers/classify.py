@@ -211,14 +211,15 @@ def classify(problem):
 def solver_hint(problem_class, solver):
     """A one-line suggestion when ``solver`` is a poor fit for the class, else None."""
     kind, recommended = problem_class.get("type"), problem_class.get("recommended_solver")
-    if kind in (None, "unknown") or recommended == solver:
+    scipy = solver.startswith("scipy_")
+    if kind in (None, "unknown") or recommended == solver or (scipy and recommended == "scipy_slsqp"):
         return None
-    if solver == "scipy_slsqp" and kind == "LP":
+    if scipy and kind == "LP":
         return ("This problem is linear: solver 'pulp_cbc' finds the exact global optimum and is much "
                 "faster; SLSQP can stop short of the optimum on linear programs.")
-    if solver == "scipy_slsqp" and problem_class.get("convex") is False:
-        return ("The objective is non-convex, so SLSQP's answer is only a local optimum; solver 'scip' "
-                "searches for the global one.")
+    if scipy and problem_class.get("convex") is False:
+        return ("The objective is non-convex, so this is only a local optimum; solver 'scip' searches for the "
+                "global one (or set options.multi_start to try several starting points).")
     if solver == "scip" and kind in ("LP", "MILP"):
         return "This problem is linear: solver 'pulp_cbc' gives the same global optimum, usually faster."
     if solver == "scip" and problem_class.get("convex"):

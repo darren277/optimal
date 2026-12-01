@@ -40,6 +40,12 @@ import heapq
 import math
 import time
 
+PROBLEMS = ("shortest_path", "mst", "max_flow", "assignment")
+PROBLEM_ALIASES = {"shortest_paths": "shortest_path", "path": "shortest_path",
+                   "minimum_spanning_tree": "mst", "spanning_tree": "mst", "min_spanning_tree": "mst",
+                   "maxflow": "max_flow", "maximum_flow": "max_flow", "min_cut": "max_flow", "mincut": "max_flow",
+                   "flow": "max_flow", "matching": "assignment", "bipartite_matching": "assignment",
+                   "linear_assignment": "assignment"}
 ALGORITHMS = ("auto", "dijkstra", "bellman_ford", "astar", "bfs")
 ALGORITHM_ALIASES = {"a*": "astar", "a_star": "astar", "bellman-ford": "bellman_ford", "bellmanford": "bellman_ford",
                      "breadth_first": "bfs", "djikstra": "dijkstra"}
@@ -47,7 +53,8 @@ HEURISTICS = ("euclidean", "manhattan", "haversine")
 MAX_NODES = 200_000
 MAX_EDGES = 1_000_000
 EARTH_RADIUS_KM = 6371.0088
-INLINE_PATHS_MAX_NODES = 1000  # all-nodes mode above this returns distances + predecessors instead of paths
+INLINE_PATHS_MAX_NODES = 1000
+MAX_ASSIGNMENT_CELLS = 4_000_000  # dense left x right cost matrix  # all-nodes mode above this returns distances + predecessors instead of paths
 
 
 class GraphPayloadError(ValueError):
@@ -68,10 +75,14 @@ def _node_id(v):
 # validation / normalization
 # ------------------------------------------------------------------------------------------------
 
-def validate_graph_payload(payload, algorithm=None):
+def validate_graph_payload(payload, algorithm=None, problem=None):
     """Normalize a graph payload; raise GraphPayloadError listing every problem."""
     errors = []
     meta = payload.get("meta") or {}
+    problem = str(problem or meta.get("problem") or payload.get("problem") or "shortest_path").strip().lower()
+    problem = PROBLEM_ALIASES.get(problem, problem)
+    if problem not in PROBLEMS:
+        errors.append(f"meta.problem must be one of {', '.join(PROBLEMS)}")
     algorithm = str(algorithm or meta.get("algorithm") or "auto").strip().lower()
     algorithm = ALGORITHM_ALIASES.get(algorithm, algorithm)
     if algorithm not in ALGORITHMS:
@@ -158,7 +169,7 @@ def validate_graph_payload(payload, algorithm=None):
                 label = f"graph.edges[{i}]"
                 if isinstance(e, dict):
                     add_edge(e.get("from", e.get("source", e.get("u"))), e.get("to", e.get("target", e.get("v"))),
-                             e.get("weight", e.get("cost", e.get("w"))), label)
+                             e.get("weight", e.get("cost", e.get("capacity", e.get("w")))), label)
                 elif isinstance(e, list) and len(e) in (2, 3):
                     add_edge(e[0], e[1], e[2] if len(e) == 3 else None, label)
                 else:
@@ -184,21 +195,50 @@ def validate_graph_payload(payload, algorithm=None):
     if len(edges) > MAX_EDGES:
         errors.append(f"at most {MAX_EDGES} edges are supported")
 
-    # --- source / target ------------------------------------------------------------------------
+    # --- source / target (which ones are needed depends on the problem) -------------------------
     source = payload.get("source", payload.get("start"))
-    if _node_id(source) is None:
-        errors.append("source is required (a node id)")
-    elif source not in seen:
-        errors.append(f"source {source!r} is not a node in the graph")
-
-    target = payload.get("target", payload.get("targets", payload.get("end")))
-    if target is None:
-        targets = None
-    else:
+    target = payload.get("target", payload.get("targets", payload.get("end", payload.get("sink"))))
+    targets, sink, left, right = None, None, None, None
+    if problem in ("shortest_path", "max_flow"):
+        if _node_id(source) is None:
+            errors.append("source is required (a node id)")
+        elif source not in seen:
+            errors.append(f"source {source!r} is not a node in the graph")
+    if problem == "shortest_path" and target is not None:
         targets = target if isinstance(target, list) else [target]
         bad = [t for t in targets if _node_id(t) is None or t not in seen]
         if bad:
             errors.append(f"target(s) {bad} are not nodes in the graph")
+    if problem == "max_flow":
+        if _node_id(target) is None:
+            errors.append("max_flow needs a single 'target' (the sink)")
+        elif target not in seen:
+            errors.append(f"sink {target!r} is not a node in the graph")
+        elif target == source:
+            errors.append("source and sink must be different nodes")
+        sink = target
+        if any(w < 0 for _, _, w in edges):
+            errors.append("max_flow capacities (edge weights) must be non-negative")
+    if problem == "assignment":
+        opts = payload.get("options") or {}
+        declared_left = opts.get("left") if isinstance(opts, dict) else None
+        if declared_left is not None:
+            if not isinstance(declared_left, list) or any(n not in seen for n in declared_left):
+                errors.append("options.left must be a list of nodes in the graph")
+                declared_left = None
+        left_set = set(declared_left) if declared_left is not None else {u for u, _, _ in edges}
+        right_set = {v for _, v, _ in edges} if declared_left is None else (set(nodes) - left_set)
+        both = left_set & right_set
+        if both:
+            errors.append(f"assignment needs a bipartite graph: {sorted(map(str, both))[:5]} appear on both sides "
+                          f"(edges go from the 'left' items, e.g. workers, to the 'right' items, e.g. tasks)")
+        bad = [(u, v) for u, v, _ in edges if not (u in left_set and v in right_set)]
+        if bad and not both:
+            errors.append(f"assignment edges must go from a left node to a right node; e.g. {bad[0]}")
+        left = [n for n in nodes if n in left_set]
+        right = [n for n in nodes if n in right_set]
+        if len(left) * len(right) > MAX_ASSIGNMENT_CELLS:
+            errors.append(f"assignment is limited to {MAX_ASSIGNMENT_CELLS:,} left x right pairs")
 
     options = payload.get("options") or {}
     if not isinstance(options, dict):
@@ -213,9 +253,15 @@ def validate_graph_payload(payload, algorithm=None):
     if not _is_number(scale) or scale <= 0:
         errors.append("options.heuristic_scale must be a positive number")
 
-    if algorithm == "dijkstra" and any(w < 0 for _, _, w in edges):
+    if options.get("maximize") is not None and not isinstance(options.get("maximize"), bool):
+        errors.append("options.maximize must be true or false")
+    if problem != "shortest_path" and algorithm != "auto":
+        errors.append(f"meta.algorithm only applies to shortest_path problems (this is {problem})")
+    if problem != "shortest_path":
+        pass
+    elif algorithm == "dijkstra" and any(w < 0 for _, _, w in edges):
         errors.append("dijkstra needs non-negative weights; use algorithm 'bellman_ford' (or 'auto')")
-    if algorithm == "astar":
+    if problem == "shortest_path" and algorithm == "astar":
         missing = [n for n in nodes if n not in coords]
         if missing:
             errors.append(f"astar needs coordinates (x/y or lat/lon) on every node; missing for {missing[:5]}")
@@ -230,8 +276,13 @@ def validate_graph_payload(payload, algorithm=None):
 
     return {
         "kind": "graph",
-        "meta": {**meta, "solver": "graph", "algorithm": algorithm},
+        "problem": problem,
+        "sink": sink,
+        "left": left,
+        "right": right,
+        "meta": {**meta, "solver": "graph", "algorithm": algorithm, "problem": problem},
         "directed": directed,
+        "directed_given": "directed" in graph,
         "nodes": nodes,
         "coords": coords,
         "edges": edges,
@@ -365,6 +416,11 @@ def _path(pred, target):
 
 def solve(problem):
     started = time.perf_counter()
+    kind = problem.get("problem", "shortest_path")
+    if kind != "shortest_path":
+        result = {"mst": solve_mst, "max_flow": solve_max_flow, "assignment": solve_assignment}[kind](problem)
+        result["runtime_ms"] = round((time.perf_counter() - started) * 1000, 2)
+        return result
     meta, edges = problem["meta"], problem["edges"]
     algorithm = meta["algorithm"]
     weights = [w for _, _, w in edges]
@@ -471,4 +527,198 @@ def solve(problem):
                                   else "bfs" if all(w == 1.0 for w in weights) else "dijkstra"),
     }
     result["runtime_ms"] = round((time.perf_counter() - started) * 1000, 2)
+    return result
+
+
+# ------------------------------------------------------------------------------------------------
+# minimum spanning tree (Kruskal)
+# ------------------------------------------------------------------------------------------------
+
+def _base_result(problem, **fields):
+    return {"problem_id": problem["meta"].get("problem_id"), "solver": "graph", "problem": problem["problem"],
+            "x": None, "variables": None, **fields}
+
+
+def solve_mst(problem):
+    maximize = bool(problem["options"].get("maximize"))
+    parent = {n: n for n in problem["nodes"]}
+    rank = dict.fromkeys(problem["nodes"], 0)
+
+    def find(a):
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    tree, total = [], 0.0
+    order = sorted(range(len(problem["edges"])), key=lambda i: problem["edges"][i][2], reverse=maximize)
+    for i in order:
+        u, v, w = problem["edges"][i]
+        ru, rv = find(u), find(v)
+        if ru == rv:
+            continue
+        if rank[ru] < rank[rv]:
+            ru, rv = rv, ru
+        parent[rv] = ru
+        rank[ru] += rank[ru] == rank[rv]
+        tree.append([u, v, w])
+        total += w
+    components = len({find(n) for n in problem["nodes"]})
+    which = "maximum" if maximize else "minimum"
+    message = f"{which.capitalize()} spanning tree found"
+    if components > 1:
+        message = f"Graph has {components} disconnected components; returning a {which} spanning forest"
+    result = _base_result(problem, status="optimal", success=True, message=message, fun=total,
+                          tree=tree, components=components)
+    if problem["directed"] and problem.get("directed_given"):
+        result["note"] = "spanning trees treat edges as undirected"
+    result["problem_class"] = {"type": "minimum_spanning_tree" if not maximize else "maximum_spanning_tree",
+                               "description": f"{which.capitalize()} spanning tree (Kruskal)",
+                               "nodes": len(problem["nodes"]), "edges": len(problem["edges"]),
+                               "recommended_solver": "graph"}
+    return result
+
+
+# ------------------------------------------------------------------------------------------------
+# max flow / min cut (Dinic)
+# ------------------------------------------------------------------------------------------------
+
+def solve_max_flow(problem):
+    from collections import deque
+
+    nodes, source, sink = problem["nodes"], problem["source"], problem["sink"]
+    index = {n: i for i, n in enumerate(nodes)}
+    n = len(nodes)
+    # arc arrays: to, capacity (residual), and the paired reverse arc is arc ^ 1
+    to, cap, graph = [], [], [[] for _ in range(n)]
+    original = []  # (u, v, capacity, forward arc id)
+
+    def add_arc(u, v, c_forward, c_backward):
+        graph[u].append(len(to)); to.append(v); cap.append(c_forward)
+        graph[v].append(len(to)); to.append(u); cap.append(c_backward)
+        return len(to) - 2
+
+    for u, v, c in problem["edges"]:
+        back = c if not problem["directed"] else 0.0  # undirected: capacity both ways on one arc pair
+        original.append((u, v, c, add_arc(index[u], index[v], c, back)))
+
+    caps = [c for _, _, c in problem["edges"]] or [1.0]
+    eps = 1e-12 * max(1.0, max(caps))
+    s, t = index[source], index[sink]
+    flow = 0.0
+    while True:
+        level = [-1] * n
+        level[s] = 0
+        q = deque([s])
+        while q:
+            u = q.popleft()
+            for a in graph[u]:
+                if cap[a] > eps and level[to[a]] < 0:
+                    level[to[a]] = level[u] + 1
+                    q.append(to[a])
+        if level[t] < 0:
+            break
+        it = [0] * n
+        while True:  # blocking flow: repeatedly find an s-t path in the level graph (iterative DFS)
+            path, u = [], s
+            while u != t:
+                while it[u] < len(graph[u]):
+                    a = graph[u][it[u]]
+                    if cap[a] > eps and level[to[a]] == level[u] + 1:
+                        break
+                    it[u] += 1
+                if it[u] < len(graph[u]):
+                    a = graph[u][it[u]]
+                    path.append(a)
+                    u = to[a]
+                elif u == s:
+                    break
+                else:  # dead end: retreat one arc and skip it next time
+                    level[u] = -1
+                    a = path.pop()
+                    u = to[a ^ 1]
+                    it[u] += 1
+            if u != t:
+                break
+            pushed = min(cap[a] for a in path)
+            for a in path:
+                cap[a] -= pushed
+                cap[a ^ 1] += pushed
+            flow += pushed
+
+    # min cut: nodes reachable from the source in the final residual graph
+    reach = [False] * n
+    reach[s] = True
+    q = deque([s])
+    while q:
+        u = q.popleft()
+        for a in graph[u]:
+            if cap[a] > eps and not reach[to[a]]:
+                reach[to[a]] = True
+                q.append(to[a])
+
+    flows, cut_edges, cut_capacity = [], [], 0.0
+    for u, v, c, a in original:
+        f = c - cap[a]  # for undirected pairs this is the net u->v flow (negative = v->u)
+        if abs(f) > eps:
+            flows.append([u, v, f] if f > 0 else [v, u, -f])
+        iu, iv = index[u], index[v]
+        if reach[iu] and not reach[iv]:
+            cut_edges.append([u, v, c]); cut_capacity += c
+        elif not problem["directed"] and reach[iv] and not reach[iu]:
+            cut_edges.append([v, u, c]); cut_capacity += c
+
+    source_side = [nodes[i] for i in range(n) if reach[i]]
+    result = _base_result(problem, status="optimal", success=True,
+                          message=f"Maximum flow from {source!r} to {sink!r} is {flow:g}",
+                          fun=flow, source=source, sink=sink, flows=flows,
+                          min_cut={"capacity": cut_capacity, "edges": cut_edges,
+                                   "source_side": source_side if len(source_side) <= INLINE_PATHS_MAX_NODES else None,
+                                   "source_side_size": len(source_side)})
+    result["problem_class"] = {"type": "max_flow", "description": "Maximum flow / minimum cut (Dinic)",
+                               "nodes": n, "edges": len(problem["edges"]), "recommended_solver": "graph"}
+    return result
+
+
+# ------------------------------------------------------------------------------------------------
+# bipartite assignment
+# ------------------------------------------------------------------------------------------------
+
+def solve_assignment(problem):
+    import numpy as np
+    from scipy.optimize import linear_sum_assignment
+
+    left, right = problem["left"], problem["right"]
+    li = {n: i for i, n in enumerate(left)}
+    ri = {n: i for i, n in enumerate(right)}
+    maximize = bool(problem["options"].get("maximize"))
+    weights = [w for _, _, w in problem["edges"]]
+    # Pairs without an edge are forbidden: give them a cost no real assignment can beat, then drop them.
+    big = (sum(abs(w) for w in weights) + 1.0) * (len(left) + len(right) + 1)
+    matrix = np.full((len(left), len(right)), -big if maximize else big)
+    allowed = np.zeros((len(left), len(right)), dtype=bool)
+    for u, v, w in problem["edges"]:
+        i, j = li[u], ri[v]
+        better = (w > matrix[i, j]) if maximize else (w < matrix[i, j])
+        if not allowed[i, j] or better:  # parallel edges: keep the best
+            matrix[i, j], allowed[i, j] = w, True
+    rows, cols = linear_sum_assignment(matrix, maximize=maximize)
+    pairs = [[left[i], right[j], float(matrix[i, j])] for i, j in zip(rows, cols) if allowed[i, j]]
+    total = sum(p[2] for p in pairs)
+    matched_left = {p[0] for p in pairs}
+    matched_right = {p[1] for p in pairs}
+    unassigned_left = [n for n in left if n not in matched_left]
+    unassigned_right = [n for n in right if n not in matched_right]
+    full = min(len(left), len(right))
+    message = f"Assigned {len(pairs)} of {full} possible pairs at {'maximum total weight' if maximize else 'minimum total cost'}"
+    if len(pairs) < full:
+        message += " (missing edges make a complete assignment impossible)"
+    result = _base_result(problem, status="optimal", success=True, message=message, fun=total,
+                          assignment={str(p[0]): p[1] for p in pairs}, pairs=pairs,
+                          unassigned_left=unassigned_left, unassigned_right=unassigned_right)
+    result["problem_class"] = {"type": "assignment",
+                               "description": "Bipartite assignment: as many pairs as possible, then "
+                                              + ("maximum total weight" if maximize else "minimum total cost"),
+                               "left": len(left), "right": len(right), "edges": len(problem["edges"]),
+                               "recommended_solver": "graph"}
     return result

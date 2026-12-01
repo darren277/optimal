@@ -189,3 +189,97 @@ def test_large_all_nodes_query_returns_distances_and_predecessors():
     path.reverse()
     assert path[0] == 0 and sum(w[(a, b)] for a, b in zip(path, path[1:])) == pytest.approx(ref[node])
     assert "paths" in solve({**payload(edges, n), "options": {"include_paths": True}})
+
+
+# ------------------------------------------------------------------------------------------------
+# minimum spanning tree, max flow / min cut, assignment
+# ------------------------------------------------------------------------------------------------
+
+from itertools import permutations  # noqa: E402
+
+from scipy.sparse.csgraph import maximum_flow, minimum_spanning_tree  # noqa: E402
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_mst_total_matches_scipy_and_is_a_spanning_tree(seed):
+    n = 50
+    edges = random_graph(n, 200, seed, directed=False)
+    r = solve({"meta": {"solver": "mst"}, "graph": {"directed": False, "nodes": list(range(n)), "edges": edges}})
+    mat = np.zeros((n, n))
+    for u, v, w in edges:
+        mat[min(u, v), max(u, v)] = w
+    assert r["fun"] == pytest.approx(minimum_spanning_tree(csr_matrix(mat)).sum())
+    assert len(r["tree"]) == n - r["components"]
+
+
+def test_maximum_spanning_tree_and_forest():
+    r = solve({"meta": {"solver": "mst"}, "options": {"maximize": True},
+               "graph": {"directed": False, "edges": [["a", "b", 1], ["b", "c", 2], ["a", "c", 3]]}})
+    assert r["fun"] == 5 and r["problem_class"]["type"] == "maximum_spanning_tree"
+    r = solve({"meta": {"solver": "mst"}, "graph": {"edges": [["a", "b", 1], ["c", "d", 1]], "directed": True}})
+    assert r["components"] == 2 and "forest" in r["message"] and "undirected" in r["note"]
+
+
+@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize("directed", [True, False])
+def test_max_flow_matches_scipy_conserves_flow_and_equals_min_cut(seed, directed):
+    n = 40
+    edges = random_graph(n, 160, seed, lo=1, hi=30, directed=directed)
+    r = solve({"meta": {"solver": "max_flow"}, "graph": {"directed": directed, "nodes": list(range(n)), "edges": edges},
+               "source": 0, "target": n - 1})
+    mat = np.zeros((n, n), dtype=np.int32)
+    for u, v, w in edges:
+        mat[u, v] += w
+        if not directed:
+            mat[v, u] += w
+    assert r["fun"] == pytest.approx(maximum_flow(csr_matrix(mat), 0, n - 1).flow_value)
+    assert r["min_cut"]["capacity"] == pytest.approx(r["fun"])  # max-flow = min-cut
+    balance = dict.fromkeys(range(n), 0.0)
+    for u, v, f in r["flows"]:
+        balance[u] -= f
+        balance[v] += f
+    for node, b in balance.items():
+        expected = r["fun"] if node == n - 1 else -r["fun"] if node == 0 else 0.0
+        assert b == pytest.approx(expected, abs=1e-9)
+
+
+@pytest.mark.parametrize("seed", range(5))
+@pytest.mark.parametrize("maximize", [False, True])
+def test_assignment_matches_brute_force_with_forbidden_pairs(seed, maximize):
+    rng = random.Random(seed)
+    workers, tasks = [f"w{i}" for i in range(5)], [f"t{j}" for j in range(6)]
+    edges = [[w, t, rng.randint(1, 30)] for w in workers for t in tasks if rng.random() < 0.6]
+    r = solve({"meta": {"solver": "assignment"}, "options": {"maximize": maximize}, "graph": {"edges": edges}})
+    cost = {(u, v): c for u, v, c in edges}
+    left = sorted({u for u, _, _ in edges})
+    right = sorted({v for _, v, _ in edges})
+    best = None  # lexicographic: most pairs, then best total
+    for perm in permutations(right + [None] * len(left), len(left)):
+        pairs = [(u, v) for u, v in zip(left, perm) if v is not None and (u, v) in cost]
+        if len({v for _, v in pairs}) != len(pairs):
+            continue
+        key = (len(pairs), sum(cost[p] for p in pairs) * (1 if maximize else -1))
+        best = key if best is None or key > best else best
+    assert len(r["pairs"]) == best[0]
+    assert r["fun"] == pytest.approx(best[1] * (1 if maximize else -1))
+    assert all((u, v) in cost for u, v, _ in r["pairs"])
+
+
+def test_assignment_explicit_left_side():
+    r = solve({"meta": {"solver": "assignment"}, "options": {"left": ["ann", "bob"]},
+               "graph": {"nodes": ["ann", "bob", "am", "pm"], "edges": [["ann", "am", 1], ["bob", "am", 1]]}})
+    assert len(r["pairs"]) == 1 and r["unassigned_right"] == ["pm"] and len(r["unassigned_left"]) == 1
+
+
+@pytest.mark.parametrize("payload, fragment", [
+    ({"meta": {"solver": "max_flow"}, "graph": {"edges": [["s", "t", -1]]}, "source": "s", "target": "t"}, "non-negative"),
+    ({"meta": {"solver": "max_flow"}, "graph": {"edges": [["s", "t", 1]]}, "source": "s"}, "single 'target'"),
+    ({"meta": {"solver": "max_flow"}, "graph": {"edges": [["s", "t", 1]]}, "source": "s", "target": "s"}, "must be different"),
+    ({"meta": {"solver": "assignment"}, "graph": {"edges": [["a", "b", 1], ["b", "c", 1]]}}, "bipartite"),
+    ({"meta": {"solver": "mst", "algorithm": "dijkstra"}, "graph": {"edges": [["a", "b", 1]]}}, "only applies to shortest_path"),
+    ({"meta": {"solver": "graph", "problem": "tsp"}, "graph": {"edges": [["a", "b", 1]]}}, "meta.problem must be one of"),
+])
+def test_graph_problem_validation(payload, fragment):
+    with pytest.raises(PayloadError) as e:
+        solve(payload)
+    assert fragment in " | ".join(e.value.errors)
