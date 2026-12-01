@@ -8,6 +8,9 @@
   `forall`/`where` constraints, label-keyed results.
 * SciPy uses reverse-mode autodiff for exact gradients (falls back to finite differences); linear-problem hint.
 * `scip` solver (pyscipopt) for LP/MILP/NLP/MINLP with global optimality, in its own `optimize_scip` Lambda.
+* `problem_class` on every result: exact LP/QP/QCQP/NLP (+ mixed-integer) classification, convexity for LP/QP,
+  recommended solver and fit hints. Supersedes the OpenAI-based `/llm_endpoint` classifier (candidate to retire,
+  or replace with a `/solve` route that translates plain English into a schema server-side).
 
 ## Next solver candidates
 

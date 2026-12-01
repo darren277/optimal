@@ -79,6 +79,12 @@ outcome, including `infeasible`/`unbounded`, and `500`/`502` for server or Lambd
 
 `status` is one of `optimal`, `feasible` (MILP stopped at a time/gap limit with an incumbent),
 `infeasible`, `unbounded`, `iteration_limit`, `not_solved`, `failed`.
+Every result also carries **`problem_class`**, computed exactly from the schema (no LLM): the type
+(`LP`, `QP`, `QCQP`, `NLP`, or `MILP`/`MIQP`/`MIQCQP`/`MINLP` with integer variables), objective and
+constraint degree, which variables are integer, `convex` (exact for continuous LPs and QPs via the
+objective's Hessian; `null` when it can't be decided cheaply), and `recommended_solver`. When the
+requested solver is a poor fit, a one-line `hint` says which to use instead.
+
 `GET /solvers` returns the same catalogue in machine-readable form.
 
 ### Indexed models

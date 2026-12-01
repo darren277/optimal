@@ -30,26 +30,6 @@ def _cached(fn):
     return wrapper
 
 
-def _is_linear(problem):
-    """True if every expression is linear in the variables (checked with the PuLP backend)."""
-    try:
-        import pulp
-
-        from chalicelib.solvers.backends import PulpBackend
-    except ImportError:
-        return False
-    try:
-        lp_backend = PulpBackend()
-        xs = np.array([pulp.LpVariable(f"v{i}") for i in range(problem["n"])], dtype=object)
-        env = build_env(problem, xs, as_array=lambda a: a)
-        evaluate(problem["objective"]["expr"], env, lp_backend)
-        for c in problem["constraints"]:
-            constraint_rows(problem, c, env, lp_backend)
-        return True
-    except Exception:  # noqa: BLE001 - nonlinear (or anything else): no hint
-        return False
-
-
 def solve(problem):
     backend = NumpyBackend()
     flat = problem["flat"]
@@ -191,7 +171,4 @@ def solve(problem):
         result["message"] += " (solution violates constraints; problem may be infeasible)"
     if result["status"] == "optimal":
         result["note"] = "SLSQP finds a local optimum; for non-convex problems try several initial_guess values."
-    if _is_linear(problem):
-        result["hint"] = ("This problem is linear: solver 'pulp_cbc' finds the exact global optimum and is much "
-                          "faster; SLSQP can stop short of the optimum on linear programs.")
     return result

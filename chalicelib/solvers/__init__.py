@@ -12,7 +12,11 @@ Result shape (all solvers)::
       "fun": 123.4,                 # objective value in the requested sense
       "x": [...], "variables": {"x0": ...},
       "constraints": [{"index": 0, "type": "ineq", "value": ..., "violation": 0.0, "satisfied": true}],
-      "max_violation": 0.0, "nit": 12, "runtime_ms": 31.2
+      "max_violation": 0.0, "nit": 12, "runtime_ms": 31.2,
+      "problem_class": {"type": "MILP", "description": "...", "objective_degree": 1, "constraint_degree": 1,
+                        "integer_variables": "some", "binary_only": true, "convex": null,
+                        "variables": 9, "recommended_solver": "pulp_cbc"},
+      "hint": "..."                 # only when the chosen solver is a poor fit for the class
     }
 """
 import time
@@ -74,4 +78,10 @@ def solve(payload):
         # Shape mismatches, bad indices, using a set as a number, etc. are the caller's to fix.
         raise PayloadError([f"could not evaluate problem: {type(e).__name__}: {e}"]) from None
     result["runtime_ms"] = round((time.perf_counter() - started) * 1000, 2)
+
+    from chalicelib.solvers.classify import classify, solver_hint
+    result["problem_class"] = classify(problem)
+    hint = solver_hint(result["problem_class"], problem["meta"]["solver"])
+    if hint:
+        result["hint"] = hint
     return result
