@@ -314,10 +314,16 @@ OPTIMIZE_INVOKE_MODE = os.environ.get('OPTIMIZE_INVOKE_MODE', 'inprocess' if LOC
 OPTIMIZE_FUNCTION_NAME = os.environ.get('OPTIMIZE_FUNCTION_NAME', 'optimal-dev-optimize')
 # SCIP lives in its own Lambda: SciPy + PuLP already use most of the 250 MB unzipped layer budget.
 OPTIMIZE_SCIP_FUNCTION_NAME = os.environ.get('OPTIMIZE_SCIP_FUNCTION_NAME', 'optimal-dev-optimize_scip')
+# OR-Tools CP-SAT (roster, schedule) also gets its own Lambda and layer.
+OPTIMIZE_CPSAT_FUNCTION_NAME = os.environ.get('OPTIMIZE_CPSAT_FUNCTION_NAME', 'optimal-dev-optimize_cpsat')
 
 
 def solver_function_name(solver):
-    return OPTIMIZE_SCIP_FUNCTION_NAME if solver == 'scip' else OPTIMIZE_FUNCTION_NAME
+    if solver == 'scip':
+        return OPTIMIZE_SCIP_FUNCTION_NAME
+    if solver in ('roster', 'schedule'):
+        return OPTIMIZE_CPSAT_FUNCTION_NAME
+    return OPTIMIZE_FUNCTION_NAME
 
 
 def _run_solver(payload):
@@ -341,6 +347,12 @@ def optimize(event, context):
 
 @app.lambda_function(name='optimize_scip')
 def optimize_scip(event, context):
+    print('EVENT:', json.dumps(event)[:2000])
+    return _run_solver(event)
+
+
+@app.lambda_function(name='optimize_cpsat')
+def optimize_cpsat(event, context):
     print('EVENT:', json.dumps(event)[:2000])
     return _run_solver(event)
 

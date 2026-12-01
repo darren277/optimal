@@ -59,7 +59,12 @@ SOLVER_ALIASES = {
     "l-bfgs-b": "scipy_lbfgsb",
     "scipy_l-bfgs-b": "scipy_lbfgsb",
 }
-KNOWN_SOLVERS = ("scipy_slsqp", "scipy_trust_constr", "scipy_lbfgsb", "pulp_cbc", "scip", "graph")
+KNOWN_SOLVERS = ("scipy_slsqp", "scipy_trust_constr", "scipy_lbfgsb", "pulp_cbc", "scip", "graph", "roster",
+                 "schedule")
+# OR-Tools CP-SAT problem types (own payloads, own Lambda)
+CPSAT_SOLVER_ALIASES = {"roster": "roster", "rostering": "roster", "staff_roster": "roster", "nurse_roster": "roster",
+                        "schedule": "schedule", "scheduling": "schedule", "appointments": "schedule",
+                        "job_shop": "schedule"}
 # meta.solver values that mean "graph": (problem, algorithm) they imply; None = take it from meta
 GRAPH_SOLVER_ALIASES = {
     "graph": (None, None), "shortest_path": ("shortest_path", None),
@@ -346,6 +351,21 @@ def validate_payload(payload):
     if not isinstance(meta, dict):
         raise PayloadError(["meta is required and must be an object"])
     solver = str(meta.get("solver", "")).strip().lower()
+    cp_kind = CPSAT_SOLVER_ALIASES.get(solver)
+    if solver == "cpsat":
+        cp_kind = CPSAT_SOLVER_ALIASES.get(str(meta.get("problem", "")).strip().lower())
+        if cp_kind is None:
+            raise PayloadError(["solver 'cpsat' needs meta.problem: 'roster' or 'schedule'"])
+    if cp_kind is not None:
+        from chalicelib.cpsat_util import CpPayloadError
+        try:
+            if cp_kind == "roster":
+                from chalicelib.roster import validate_roster_payload
+                return validate_roster_payload(payload)
+            from chalicelib.schedule import validate_schedule_payload
+            return validate_schedule_payload(payload)
+        except CpPayloadError as e:
+            raise PayloadError(e.errors) from None
     if solver in GRAPH_SOLVER_ALIASES:
         from chalicelib.graph import GraphPayloadError, validate_graph_payload
         try:

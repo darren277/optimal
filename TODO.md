@@ -13,13 +13,16 @@
 * Graph: minimum/maximum spanning tree (Kruskal), max flow / min cut (Dinic), bipartite assignment.
 * LP sensitivity: shadow prices and reduced costs from PuLP and SCIP, verified against re-solves.
 * SciPy `trust-constr` and `L-BFGS-B` alongside SLSQP; `options.multi_start` for non-convex problems.
+* `roster` and `schedule` (OR-Tools CP-SAT) in their own `optimize_cpsat` Lambda: rostering with coverage/skills/
+  rest/consecutive rules and understaffing diagnosis; scheduling with resources, alternatives, windows, precedences,
+  optional tasks and missed-deadline diagnosis. `scripts/build_layer.py` builds/publishes solver layers (S3 > 50 MB).
 * `problem_class` on every result: exact LP/QP/QCQP/NLP (+ mixed-integer) classification, convexity for LP/QP,
   recommended solver and fit hints. Supersedes the OpenAI-based `/llm_endpoint` classifier (candidate to retire,
   or replace with a `/solve` route that translates plain English into a schema server-side).
 
 ## Next solver candidates
 
-1. OR-Tools CP-SAT for scheduling/rostering (needs its own Lambda + layer, like SCIP).
+1. Generic CP-SAT for expression-language integer models (`"solver": "cpsat"`), as an alternative to pulp_cbc.
 2. Pyomo + Ipopt (container Lambda already prototyped) for large NLPs; D-Wave for QUBO.
 3. TSP / vehicle routing example (MILP with subtour elimination, or OR-Tools routing).
 

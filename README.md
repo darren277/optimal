@@ -32,6 +32,8 @@ Pick the engine with `meta.solver`:
 | `scipy_lbfgsb` | `l-bfgs-b`      | Bound-constrained nonlinear (no constraints); thousands of variables | continuous | local |
 | `pulp_cbc`    | `pulp`, `cbc`    | Linear (LP) and mixed-integer linear (MILP)     | continuous, integer, binary       | global  |
 | `scip`        | `pyscipopt`      | LP, MILP, nonlinear (NLP) and mixed-integer nonlinear (MINLP), incl. non-convex | continuous, integer, binary | global  |
+| `roster`      | `rostering`, `nurse_roster` | Staff rostering (OR-Tools CP-SAT; own payload, see *Rostering*) | – | exact (or best + gap at the time limit) |
+| `schedule`    | `scheduling`, `appointments` | Task / appointment scheduling (CP-SAT; see *Scheduling*) | – | exact (or best + gap) |
 | `graph`       | `shortest_path`, `dijkstra`, `bellman_ford`, `astar`, `bfs`, `mst`, `max_flow`, `assignment` | Shortest paths, spanning trees, max flow / min cut, bipartite assignment (graph payload, see *Graph problems*) | – | exact |
 
 Rule of thumb: `pulp_cbc` for anything linear (fastest), `scip` when integers meet nonlinear terms or a
@@ -189,6 +191,92 @@ Results for blocks are nested by label, and `forall` constraints report a row pe
 SciPy computes exact gradients with built-in reverse-mode autodiff (`"gradients": "autodiff"` in the
 result), so models with a few hundred variables solve in seconds. If a SciPy problem turns out to be
 entirely linear, the result carries a `hint` to use `pulp_cbc`, which is exact and far faster.
+
+### Rostering (`roster`)
+
+Staff × days × shifts with OR-Tools CP-SAT. Hard rules: availability, coverage minimums/maximums
+(optionally by skill), shifts per day, min/max shifts and hours per person, rest between shifts
+(`forbidden_sequences`, or derived from shift times by `min_rest_hours`), consecutive-day limits. Soft
+goals, weighted: preferences, fairness (spread between the busiest and least busy person), cost, and a
+small per-assignment term that keeps rosters lean.
+
+```json
+{
+  "meta": {"problem_id": "ward-7", "solver": "roster"},
+  "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+  "shifts": [
+    {"id": "am", "start": "07:00", "end": "15:00"},
+    {"id": "pm", "start": "15:00", "end": "23:00"},
+    {"id": "night", "start": "23:00", "end": "07:00"}
+  ],
+  "staff": [
+    {"id": "ann", "skills": ["rn", "charge"], "max_shifts": 5, "min_shifts": 3, "prefer": ["am"]},
+    {"id": "bob", "skills": ["rn"], "max_shifts": 5, "min_shifts": 3, "avoid": [{"shift": "night"}]},
+    {"id": "cat", "skills": ["rn", "charge"], "max_shifts": 5, "unavailable": ["sat", "sun"]},
+    {"id": "dev", "skills": ["rn"], "max_shifts": 5},
+    {"id": "eve", "skills": ["rn", "charge"], "max_shifts": 4, "unavailable": [["mon", "night"]]},
+    {"id": "fay", "skills": ["rn"], "max_shifts": 5, "prefer": [{"shift": "night"}]}
+  ],
+  "coverage": [
+    {"shift": "am", "min": 2},
+    {"shift": "pm", "min": 1},
+    {"shift": "night", "min": 1},
+    {"day": ["sat", "sun"], "shift": "am", "min": 1, "skill": "charge"}
+  ],
+  "rules": {"min_rest_hours": 11, "max_consecutive_days": 5}
+}
+```
+
+Result (abridged): `"status": "optimal"`, `roster` by person, `by_day`, `staff_summary`, per-slot
+`coverage`, and `objective_breakdown` `{"preference_penalties": 0, "fairness_spread": 1, "cost": 0.0, "assignments": 28}`:
+
+```json
+{"ann": {"mon": "am", "tue": "am", "fri": "am", "sat": "am", "sun": "am"}, "bob": {"mon": "pm", "tue": "pm", "wed": "pm", "thu": "pm", "sat": "am"}, "cat": {"tue": "am", "wed": "am", "thu": "am", "fri": "night"}}
+```
+
+Days are consecutive calendar days in the order given. Entries in `unavailable`/`prefer`/`avoid` can be
+a day, a shift, `[day, shift]` or `{"day", "shift"}`; `coverage` also accepts `{"am": 2, "pm": 1}`.
+If the requirements can't all be met, the result is `"infeasible"` plus `understaffed` (each short slot
+and by how much), `unmet_minimums` (people who can't reach their minimum) and `closest_roster`.
+
+### Scheduling (`schedule`)
+
+Tasks or appointments with integer times (minutes is typical): `duration`, `release` (earliest start),
+`deadline` (hard), `due` + `weight` (for `weighted_tardiness`), `requires` (resource ids; a list inside
+means "any one of these"), `demand`, `optional`. Resources have `capacity` and `available` or
+`unavailable` windows. `precedences` take `min_gap` / `max_gap`. Objectives: `makespan` (default),
+`weighted_tardiness`, `weighted_completion`. Optional tasks are scheduled by weight when there's room.
+
+```json
+{
+  "meta": {"problem_id": "clinic-tue", "solver": "schedule"},
+  "objective": "weighted_tardiness",
+  "resources": [
+    {"id": "dr_lee", "available": [[0, 180], [240, 480]]},
+    {"id": "dr_kim", "unavailable": [[60, 120]]},
+    {"id": "room", "capacity": 2},
+    "nurse"
+  ],
+  "tasks": [
+    {"id": "bloods_a", "duration": 15, "requires": ["nurse"]},
+    {"id": "consult_a", "duration": 30, "due": 60, "weight": 3, "requires": [["dr_lee", "dr_kim"], "room"]},
+    {"id": "consult_b", "duration": 45, "due": 90, "weight": 1, "requires": [["dr_lee", "dr_kim"], "room"]},
+    {"id": "consult_c", "duration": 30, "due": 60, "weight": 2, "requires": ["dr_kim", "room"]},
+    {"id": "procedure", "duration": 90, "release": 60, "deadline": 300, "requires": ["dr_lee", "nurse", "room"]},
+    {"id": "followup", "duration": 20, "requires": [["dr_lee", "dr_kim"]], "optional": true, "weight": 1}
+  ],
+  "precedences": [["bloods_a", "consult_a"], {"before": "consult_a", "after": "procedure", "min_gap": 15}]
+}
+```
+
+Result: `schedule` (sorted by start, with the resources each task got and `late_by`), `by_resource`,
+`unscheduled`, `makespan`, `weighted_tardiness`; here `"status": "optimal"`, makespan 165.
+If hard deadlines can't all be met: `"infeasible"` plus `missed_deadlines` (task, deadline, end,
+`late_by`) and `closest_schedule`.
+
+Both stop at `options.time_limit` (default 20 s, max 25 s): a `"feasible"` status then comes with
+`objective_bound` and `gap` (how far from optimal the answer could be). Small and medium instances solve
+to proven optimality in seconds; heavily overloaded weighted-tardiness problems are the hardest case.
 
 ### Graph problems (`graph`)
 
@@ -363,6 +451,16 @@ the layer's CBC binary is read-only and may have lost its exec bit (zips built o
 
 The `optimize` Lambda needs **both** the SciPy (Klayers) and `pulp_layer` layers; a function-level
 `layers` list in `.chalice/config.json` replaces the stage-level one rather than adding to it.
+
+`roster` and `schedule` run in a separate `optimize_cpsat` Lambda (2 GB memory, for more CPU) with an
+OR-Tools layer: ~156 MB unzipped / 52.5 MB zipped, so it's published through S3 (over Lambda's 50 MB
+direct-upload limit). `scripts/build_layer.py` builds either solver layer from Linux wheels and publishes
+it, uploading via S3 when needed (default bucket: `BUCKET_NAME` from the Chalice config):
+
+```shell
+python scripts/build_layer.py ortools --publish   # prints the layer ARN; config.json expects ortools_layer:1
+chalice deploy
+```
 
 `scip` requests run in a separate `optimize_scip` Lambda, because SciPy + PuLP already use most of the
 250 MB unzipped layer limit. Build and publish its layer (pyscipopt bundles SCIP itself, plus NumPy;

@@ -10,3 +10,4 @@ temp/
 .idea/
 *_layer.zip
 scip_layer_build/
+*_layer_build/

@@ -9,3 +9,4 @@ pulp==2.9.0
 sympy
 pyscipopt  # scip solver; bundles the SCIP libraries
 pytest
+ortools  # roster / schedule solvers (CP-SAT)

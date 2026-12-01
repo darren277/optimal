@@ -90,7 +90,8 @@ def test_solvers_route(client):
     response = client.handle_request(method='GET', path='/solvers', headers={}, body='')
     assert response['statusCode'] == 200
     data = json.loads(response['body'])
-    assert set(data['solvers']) == {'scipy_slsqp', 'scipy_trust_constr', 'scipy_lbfgsb', 'pulp_cbc', 'scip', 'graph'}
+    assert set(data['solvers']) == {'scipy_slsqp', 'scipy_trust_constr', 'scipy_lbfgsb', 'pulp_cbc', 'scip', 'graph',
+                                    'roster', 'schedule'}
 
 
 def test_optimize_route_hypertension(client):
@@ -162,3 +163,15 @@ def test_optimize_route_graph(client):
 def test_graph_requests_use_the_main_solver_lambda():
     import app as app_module
     assert app_module.solver_function_name('graph') == app_module.OPTIMIZE_FUNCTION_NAME
+
+
+def test_optimize_route_roster(client):
+    pytest.importorskip('ortools')
+    payload = {'meta': {'solver': 'roster'}, 'days': 3, 'shifts': ['am', 'pm'], 'staff': ['a', 'b', 'c'],
+               'coverage': {'am': 1, 'pm': 1}, 'rules': {'forbidden_sequences': [['pm', 'am']]}}
+    response = _post_optimize(client, payload)
+    assert response['statusCode'] == 200, response['body']
+    data = json.loads(response['body'])
+    assert data['status'] == 'optimal' and all(c['met'] for c in data['coverage'])
+    bad = _post_optimize(client, {**payload, 'staff': [{'id': 'a', 'unavailable': ['xmas']}]})
+    assert bad['statusCode'] == 400 and 'not a day or a shift' in bad['body']
