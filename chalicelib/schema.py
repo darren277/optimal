@@ -4,7 +4,8 @@ Payload validation for ``POST /optimize``.
 Pure Python on purpose (no NumPy/pydantic), so the API Lambda can reject bad
 payloads with a 400 before paying for a solver Lambda invocation.
 
-The payload shape is the one ``amt_nano.services.optimal.OptimalSchema`` sends::
+The original flat payload (what ``amt_nano.services.optimal.OptimalSchema`` sends) is
+still valid as-is::
 
     {
       "meta": {"problem_id": "...", "solver": "scipy_slsqp" | "pulp_cbc", "sense": "minimize" | "maximize"},
@@ -16,13 +17,33 @@ The payload shape is the one ``amt_nano.services.optimal.OptimalSchema`` sends::
       "options": {"maxiter": 500}           # optional, solver-specific
     }
 
-Constraint convention (same as SciPy): ``ineq`` means ``expr >= 0``; ``eq`` means ``expr == 0``.
-Variable ``type`` is optional and defaults to ``continuous``; ``lower``/``upper`` may be
-``null`` for unbounded.
-"""
-import math
+Indexed modelling (optional)::
 
-from chalicelib.expr import ExpressionError, RESERVED_NAMES, names_used, parse
+    "sets": {"nurses": ["ann", "bob"], "shifts": ["am", "pm", "night"], "days": 7},
+    "variables": [{"name": "assign", "index": ["nurses", "shifts"], "type": "binary"}],
+    "parameters": {"cost": {"ann": 50, "bob": 42},                      # keyed by set labels
+                   "demand": {"index": ["shifts"], "values": [2, 2, 1]},
+                   "avail": {"index": ["nurses", "shifts"], "values": {"ann": {"night": 0}}, "default": 1}},
+    "objective": {"expr": "sum(cost[n] * assign[n, s] for n in nurses for s in shifts)"},
+    "constraints": [{"type": "ineq", "expr": "sum(assign[n, s] for n in nurses) - demand[s]",
+                     "forall": {"s": "shifts"}, "name": "coverage"},
+                    {"type": "ineq", "expr": "avail[n, s] - assign[n, s]",
+                     "forall": {"n": "nurses", "s": "shifts"}, "where": "avail[n, s] < 1"}]
+
+Constraint convention (same as SciPy): ``ineq`` means ``expr >= 0``; ``eq`` means ``expr == 0``.
+Variable ``type`` defaults to ``continuous``; ``lower``/``upper`` may be ``null`` for unbounded.
+
+The normalized problem adds a flat layout every solver uses::
+
+    "variables": [{"name", "index", "shape", "size", "offset", "lower", "upper", "type"}],
+    "flat": {"lower": [...], "upper": [...], "type": [...], "labels": ["assign[ann,am]", ...]},
+    "n": total number of scalar variables
+"""
+import itertools
+import math
+import re
+
+from chalicelib.expr import ExpressionError, RESERVED_NAMES, comprehension_sets, names_used
 
 SOLVER_ALIASES = {
     "scipy": "scipy_slsqp",
@@ -34,8 +55,12 @@ KNOWN_SOLVERS = ("scipy_slsqp", "pulp_cbc")
 SENSES = {"minimize": "minimize", "min": "minimize", "maximize": "maximize", "max": "maximize"}
 VARIABLE_TYPES = ("continuous", "integer", "binary")
 CONSTRAINT_TYPES = ("ineq", "eq")
-MAX_VARIABLES = 10_000
+MAX_VARIABLES = 20_000
 MAX_CONSTRAINTS = 10_000
+MAX_SET_SIZE = 10_000
+MAX_PARAMETER_ELEMENTS = 1_000_000
+
+_FORALL_TEXT = re.compile(r"^\s*([A-Za-z_]\w*)\s+in\s+([A-Za-z_]\w*)\s*$")
 
 
 class PayloadError(ValueError):
@@ -51,9 +76,23 @@ def _is_number(v):
 def _is_numeric_array(v, depth=0):
     if _is_number(v):
         return True
-    if isinstance(v, list) and depth < 2 and v:
+    if isinstance(v, list) and depth < 4 and v:
         return all(_is_numeric_array(item, depth + 1) for item in v)
     return False
+
+
+def _shape_of(v):
+    shape = []
+    while isinstance(v, list):
+        shape.append(len(v))
+        v = v[0] if v else None
+    return tuple(shape)
+
+
+def _is_rectangular(v, shape):
+    if not shape:
+        return _is_number(v)
+    return isinstance(v, list) and len(v) == shape[0] and all(_is_rectangular(item, shape[1:]) for item in v)
 
 
 def _bound(value, label, errors):
@@ -66,6 +105,218 @@ def _bound(value, label, errors):
         return None
     return float(value)
 
+
+def _as_index_list(raw):
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        return [raw]
+    if isinstance(raw, list) and all(isinstance(s, str) for s in raw):
+        return list(raw)
+    return None
+
+
+def _label_key(label):
+    return str(label)
+
+
+# ---------------------------------------------------------------------------------------------
+# sets
+# ---------------------------------------------------------------------------------------------
+
+def _normalize_sets(raw, errors):
+    sets = {}
+    if raw is None:
+        return sets
+    if not isinstance(raw, dict):
+        errors.append("sets must be an object mapping set names to a list of labels or a size")
+        return sets
+    for name, value in raw.items():
+        if not isinstance(name, str) or not name.isidentifier():
+            errors.append(f"set name {name!r} must be a valid identifier")
+            continue
+        if name in RESERVED_NAMES:
+            errors.append(f"set name {name!r} is reserved")
+            continue
+        if isinstance(value, int) and not isinstance(value, bool):
+            labels = list(range(value)) if value > 0 else None
+        elif isinstance(value, list) and value and all(
+            isinstance(v, str) or (isinstance(v, int) and not isinstance(v, bool)) for v in value
+        ):
+            labels = list(value)
+        else:
+            labels = None
+        if labels is None:
+            errors.append(f"set {name!r} must be a positive integer size or a non-empty list of string/integer labels")
+            continue
+        if len(labels) > MAX_SET_SIZE:
+            errors.append(f"set {name!r} has more than {MAX_SET_SIZE} elements")
+            continue
+        if len({_label_key(v) for v in labels}) != len(labels):
+            errors.append(f"set {name!r} has duplicate labels")
+            continue
+        sets[name] = labels
+    return sets
+
+
+# ---------------------------------------------------------------------------------------------
+# parameters
+# ---------------------------------------------------------------------------------------------
+
+def _infer_dict_index(value, sets):
+    """For a label-keyed dict (possibly nested), find the unique set at each level whose labels cover the keys."""
+    index = []
+    level = [value]
+    while level and all(isinstance(v, dict) for v in level):
+        keys = set()
+        for d in level:
+            keys.update(_label_key(k) for k in d)
+        matches = [name for name, labels in sets.items() if keys <= {_label_key(l) for l in labels}]
+        if len(matches) != 1:
+            return None, (
+                f"keys {sorted(keys)[:5]} match {'no' if not matches else 'several'} set(s)"
+                + (f" ({', '.join(matches)})" if matches else "")
+                + "; give an explicit {\"index\": [...], \"values\": ...}"
+            )
+        index.append(matches[0])
+        level = [v for d in level for v in d.values()]
+    return index, None
+
+
+def _dense_from_dict(values, index, sets, default, label):
+    """Turn a (nested) label-keyed dict into a dense nested list in set order."""
+    errors = []
+
+    def build(node, depth):
+        labels = sets[index[depth]]
+        known = {_label_key(l) for l in labels}
+        if not isinstance(node, dict):
+            errors.append(f"{label}: expected an object keyed by labels of set {index[depth]!r}")
+            return None
+        extra = [k for k in node if _label_key(k) not in known]
+        if extra:
+            errors.append(f"{label}: unknown label(s) {extra[:5]} for set {index[depth]!r}")
+        by_key = {_label_key(k): v for k, v in node.items()}
+        out = []
+        for l in labels:
+            item = by_key.get(_label_key(l))
+            if item is None:
+                if default is None:
+                    errors.append(f"{label}: missing value for {index[depth]}={l!r} (or give a 'default')")
+                    out.append(0.0)
+                elif depth + 1 < len(index):
+                    out.append(build({}, depth + 1))
+                else:
+                    out.append(float(default))
+            elif depth + 1 < len(index):
+                out.append(build(item, depth + 1))
+            elif _is_number(item):
+                out.append(float(item))
+            else:
+                errors.append(f"{label}: value for {index[depth]}={l!r} must be a number")
+                out.append(0.0)
+        return out
+
+    return build(values, 0), errors
+
+
+def _normalize_parameter(key, value, sets, errors):
+    label = f"parameter {key!r}"
+    if _is_numeric_array(value):
+        if isinstance(value, list) and not _is_rectangular(value, _shape_of(value)):
+            errors.append(f"{label} must be rectangular (all rows the same length)")
+            return None
+        return value
+
+    if isinstance(value, dict) and ("values" in value or "index" in value):
+        index = _as_index_list(value.get("index"))
+        if index is None:
+            errors.append(f"{label}.index must be a set name or a list of set names")
+            return None
+        missing = [s for s in index if s not in sets]
+        if missing:
+            errors.append(f"{label}.index references unknown set(s): {', '.join(missing)}")
+            return None
+        values, default = value.get("values"), value.get("default")
+        if default is not None and not _is_number(default):
+            errors.append(f"{label}.default must be a number")
+            return None
+        shape = tuple(len(sets[s]) for s in index)
+        if isinstance(values, dict):
+            if not index:
+                inferred, problem = _infer_dict_index(values, sets)
+                if problem:
+                    errors.append(f"{label}: {problem}")
+                    return None
+                index = inferred
+            dense, problems = _dense_from_dict(values, index, sets, default, label)
+            errors.extend(problems)
+            return dense
+        if values is None and default is not None and index:
+            def filled(depth):
+                return [filled(depth + 1) if depth + 1 < len(shape) else float(default) for _ in range(shape[depth])]
+            return filled(0)
+        if not _is_numeric_array(values) or not _is_rectangular(values, shape):
+            errors.append(f"{label}.values must be a nested list of shape {list(shape)} (sets {index}) "
+                          f"or an object keyed by labels")
+            return None
+        return values
+
+    if isinstance(value, dict):  # bare label-keyed dict: infer which set(s) it is indexed by
+        index, problem = _infer_dict_index(value, sets)
+        if problem:
+            errors.append(f"{label}: {problem}")
+            return None
+        dense, problems = _dense_from_dict(value, index, sets, None, label)
+        errors.extend(problems)
+        return dense
+
+    errors.append(f"{label} must be a number, a (nested) list of numbers, or an object keyed by set labels")
+    return None
+
+
+def _count(value):
+    if isinstance(value, list):
+        return sum(_count(v) for v in value)
+    return 1
+
+
+# ---------------------------------------------------------------------------------------------
+# constraints
+# ---------------------------------------------------------------------------------------------
+
+def _normalize_forall(raw, label, errors):
+    """Accept {"s": "shifts"}, ["s in shifts", ...], "s in shifts" or [["s", "shifts"], ...]."""
+    if raw is None:
+        return []
+    pairs = []
+    if isinstance(raw, dict):
+        pairs = list(raw.items())
+    else:
+        items = [raw] if isinstance(raw, str) else raw if isinstance(raw, list) else None
+        if items is None:
+            errors.append(f"{label}.forall must be an object like {{\"s\": \"shifts\"}}")
+            return []
+        for item in items:
+            if isinstance(item, str) and _FORALL_TEXT.match(item):
+                pairs.append(_FORALL_TEXT.match(item).groups())
+            elif isinstance(item, (list, tuple)) and len(item) == 2:
+                pairs.append(tuple(item))
+            else:
+                errors.append(f"{label}.forall entries must look like \"s in shifts\"")
+                return []
+    out = []
+    for var, set_name in pairs:
+        if not isinstance(var, str) or not var.isidentifier() or not isinstance(set_name, str):
+            errors.append(f"{label}.forall must map loop variable names to set names")
+            return []
+        out.append((var, set_name))
+    return out
+
+
+# ---------------------------------------------------------------------------------------------
+# entry point
+# ---------------------------------------------------------------------------------------------
 
 def validate_payload(payload):
     """Return a normalized copy of ``payload`` or raise ``PayloadError`` listing every problem found."""
@@ -86,16 +337,16 @@ def validate_payload(payload):
     if sense is None:
         errors.append("meta.sense must be 'minimize' or 'maximize'")
 
+    sets = _normalize_sets(payload.get("sets"), errors)
+
     # --- variables -------------------------------------------------------
     raw_vars = payload.get("variables")
-    variables = []
+    blocks = []
     if not isinstance(raw_vars, list) or not raw_vars:
         errors.append("variables must be a non-empty list")
         raw_vars = []
-    elif len(raw_vars) > MAX_VARIABLES:
-        errors.append(f"at most {MAX_VARIABLES} variables are supported")
-        raw_vars = []
     seen = set()
+    offset = 0
     for i, v in enumerate(raw_vars):
         if not isinstance(v, dict):
             errors.append(f"variables[{i}] must be an object")
@@ -106,7 +357,19 @@ def validate_payload(payload):
             continue
         if name in seen:
             errors.append(f"duplicate variable name {name!r}")
+        if name in sets:
+            errors.append(f"variable {name!r} has the same name as a set")
         seen.add(name)
+        index = _as_index_list(v.get("index", v.get("indices")))
+        if index is None:
+            errors.append(f"variables[{i}].index must be a set name or a list of set names")
+            index = []
+        missing = [s for s in index if s not in sets]
+        if missing:
+            errors.append(f"variables[{i}] ({name}) is indexed by unknown set(s): {', '.join(missing)}")
+            index = []
+        shape = tuple(len(sets[s]) for s in index)
+        size = math.prod(shape) if shape else 1
         vtype = str(v.get("type", "continuous")).lower()
         if vtype not in VARIABLE_TYPES:
             errors.append(f"variables[{i}].type must be one of {', '.join(VARIABLE_TYPES)}")
@@ -117,7 +380,12 @@ def validate_payload(payload):
             upper = 1.0 if upper is None else min(upper, 1.0)
         if lower is not None and upper is not None and lower > upper:
             errors.append(f"variables[{i}] has lower > upper")
-        variables.append({"name": name, "lower": lower, "upper": upper, "type": vtype})
+        blocks.append({"name": name, "index": index, "shape": list(shape), "size": size, "offset": offset,
+                       "lower": lower, "upper": upper, "type": vtype})
+        offset += size
+    n_total = offset
+    if n_total > MAX_VARIABLES:
+        errors.append(f"problem has {n_total} scalar variables; at most {MAX_VARIABLES} are supported")
 
     # --- parameters ------------------------------------------------------
     raw_params = payload.get("parameters", {})
@@ -125,8 +393,9 @@ def validate_payload(payload):
     if raw_params is None:
         raw_params = {}
     if not isinstance(raw_params, dict):
-        errors.append("parameters must be an object mapping names to numbers or lists of numbers")
+        errors.append("parameters must be an object mapping names to values")
         raw_params = {}
+    n_elements = 0
     for key, value in raw_params.items():
         if not isinstance(key, str) or not key.isidentifier():
             errors.append(f"parameter name {key!r} must be a valid identifier")
@@ -134,26 +403,34 @@ def validate_payload(payload):
             errors.append(f"parameter name {key!r} is reserved")
         elif key in seen:
             errors.append(f"parameter {key!r} has the same name as a variable")
-        elif not _is_numeric_array(value):
-            errors.append(f"parameter {key!r} must be a number, a list of numbers, or a list of lists")
+        elif key in sets:
+            errors.append(f"parameter {key!r} has the same name as a set")
         else:
-            params[key] = value
+            normalized = _normalize_parameter(key, value, sets, errors)
+            if normalized is not None:
+                params[key] = normalized
+                n_elements += _count(normalized)
+    if n_elements > MAX_PARAMETER_ELEMENTS:
+        errors.append(f"parameters hold more than {MAX_PARAMETER_ELEMENTS} numbers")
     for name in seen & RESERVED_NAMES:
         errors.append(f"variable name {name!r} is reserved")
 
-    known_names = set(params) | seen | RESERVED_NAMES
+    known_names = set(params) | seen | set(sets) | RESERVED_NAMES
 
-    def check_expr(expr, label):
+    def check_expr(expr, label, extra_names=()):
         if not isinstance(expr, str):
             errors.append(f"{label} must be a string")
             return None
         try:
-            unknown = names_used(expr) - known_names
+            unknown = names_used(expr) - known_names - set(extra_names)
+            not_sets = comprehension_sets(expr) - set(sets)
         except ExpressionError as e:
             errors.append(f"{label}: {e}")
             return None
         if unknown:
             errors.append(f"{label} references unknown name(s): {', '.join(sorted(unknown))}")
+        if not_sets - unknown:
+            errors.append(f"{label} iterates over {', '.join(sorted(not_sets - unknown))}, which is not a set")
         return expr
 
     # --- objective -------------------------------------------------------
@@ -175,39 +452,68 @@ def validate_payload(payload):
         errors.append("constraints must be a list")
         raw_cons = []
     elif len(raw_cons) > MAX_CONSTRAINTS:
-        errors.append(f"at most {MAX_CONSTRAINTS} constraints are supported")
+        errors.append(f"at most {MAX_CONSTRAINTS} constraint entries are supported")
         raw_cons = []
     for i, c in enumerate(raw_cons):
+        label = f"constraints[{i}]"
         if not isinstance(c, dict):
-            errors.append(f"constraints[{i}] must be an object")
+            errors.append(f"{label} must be an object")
             continue
         ctype = str(c.get("type", "")).lower()
         if ctype not in CONSTRAINT_TYPES:
-            errors.append(f"constraints[{i}].type must be 'ineq' (expr >= 0) or 'eq' (expr == 0)")
-        expr = check_expr(c.get("expr"), f"constraints[{i}].expr")
-        constraints.append({"type": ctype, "expr": expr, "name": c.get("name")})
+            errors.append(f"{label}.type must be 'ineq' (expr >= 0) or 'eq' (expr == 0)")
+        forall = _normalize_forall(c.get("forall"), label, errors)
+        loop_vars = [var for var, _ in forall]
+        for var, set_name in forall:
+            if set_name not in sets:
+                errors.append(f"{label}.forall uses unknown set {set_name!r}")
+            if var in known_names:
+                errors.append(f"{label}.forall loop variable {var!r} clashes with an existing name")
+        if len(set(loop_vars)) != len(loop_vars):
+            errors.append(f"{label}.forall repeats a loop variable")
+        expr = check_expr(c.get("expr"), f"{label}.expr", loop_vars)
+        where = c.get("where")
+        if where is not None:
+            where = check_expr(where, f"{label}.where", loop_vars)
+            if where is not None and not forall:
+                errors.append(f"{label}.where only makes sense together with forall")
+        constraints.append({"type": ctype, "expr": expr, "name": c.get("name"), "forall": forall, "where": where})
 
     # --- initial guess / options ----------------------------------------
     initial_guess = payload.get("initial_guess")
     if initial_guess is not None:
         if not isinstance(initial_guess, list) or not all(_is_number(g) for g in initial_guess):
-            errors.append("initial_guess must be a list of numbers")
-        elif variables and len(initial_guess) != len(variables):
-            errors.append(f"initial_guess has {len(initial_guess)} values but there are {len(variables)} variables")
+            errors.append("initial_guess must be a flat list of numbers (one per scalar variable)")
+        elif blocks and len(initial_guess) != n_total:
+            errors.append(f"initial_guess has {len(initial_guess)} values but there are {n_total} scalar variables")
     options = payload.get("options") or {}
     if not isinstance(options, dict):
         errors.append("options must be an object")
         options = {}
 
-    if solver == "scipy_slsqp" and any(v["type"] != "continuous" for v in variables):
+    if solver == "scipy_slsqp" and any(b["type"] != "continuous" for b in blocks):
         errors.append("scipy_slsqp only handles continuous variables; use solver 'pulp_cbc' for integer/binary variables")
 
     if errors:
         raise PayloadError(errors)
 
+    flat = {"lower": [], "upper": [], "type": [], "labels": []}
+    for b in blocks:
+        flat["lower"].extend([b["lower"]] * b["size"])
+        flat["upper"].extend([b["upper"]] * b["size"])
+        flat["type"].extend([b["type"]] * b["size"])
+        if b["index"]:
+            for combo in itertools.product(*[sets[s] for s in b["index"]]):
+                flat["labels"].append(f"{b['name']}[{','.join(_label_key(c) for c in combo)}]")
+        else:
+            flat["labels"].append(b["name"])
+
     return {
         "meta": {**meta, "solver": solver, "sense": sense},
-        "variables": variables,
+        "sets": sets,
+        "variables": blocks,
+        "flat": flat,
+        "n": n_total,
         "parameters": params,
         "objective": {"expr": objective_expr},
         "constraints": constraints,

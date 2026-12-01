@@ -44,8 +44,8 @@ def test_parse_accepts(expr):
 
 
 @pytest.mark.parametrize("expr", [
-    "__import__('os')", "x.__class__", "open('f')", "lambda: 1", "[i for i in x]", "'a'", "x0 if x1 else x2",
-    "x0 < 1", "dot(a=x)",
+    "__import__('os')", "x.__class__", "open('f')", "lambda: 1", "'a'", "x0 if x1 else x2",
+    "dot(a=x)", "x0 in x", "sum(i for (i, j) in s)", "sum(i for i in range(3))", "{i: 1 for i in s}",
 ])
 def test_parse_rejects(expr):
     with pytest.raises(ExpressionError):

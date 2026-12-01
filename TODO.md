@@ -4,12 +4,16 @@
 
 * `/optimize` dispatches on `meta.solver`: `scipy_slsqp` (NLP) and `pulp_cbc` (LP/MILP), shared safe
   expression DSL, honours `meta.sense`, normalized result with per-constraint residuals, proper HTTP codes.
+* Indexed models: `sets`, indexed variable blocks, label-keyed parameters, generator sums with `if` filters,
+  `forall`/`where` constraints, label-keyed results.
+* SciPy uses reverse-mode autodiff for exact gradients (falls back to finite differences); linear-problem hint.
 
 ## Next solver candidates
 
-1. Fix `algos/djikstra.py` (wrong results) and expose shortest path as a `graph` solver.
-2. More SciPy methods (`trust-constr`, `L-BFGS-B`); multi-start for non-convex NLPs.
-3. Pyomo + Ipopt (container Lambda already prototyped) for large NLPs; D-Wave for QUBO.
+1. SCIP via `pyscipopt`: LP/MILP plus MINLP and global non-convex NLP.
+2. Fix `algos/djikstra.py` (wrong results) and expose shortest path as a `graph` solver.
+3. More SciPy methods (`trust-constr`, `L-BFGS-B`); multi-start for non-convex NLPs.
+4. Pyomo + Ipopt (container Lambda already prototyped) for large NLPs; D-Wave for QUBO.
 
 ## Create `/solve` Route
 

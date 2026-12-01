@@ -343,6 +343,13 @@ def solvers_route():
         'functions': sorted(FUNCTION_NAMES),
         'constraint_types': {'ineq': 'expr >= 0', 'eq': 'expr == 0'},
         'variable_types': ['continuous', 'integer', 'binary'],
+        'indexing': {
+            'sets': 'name -> list of labels or a size n',
+            'variables': 'add "index": [set, ...] to make a block, e.g. assign[n, s]',
+            'parameters': 'arrays in set order, {"index", "values", "default"}, or label-keyed objects',
+            'generator_sums': 'sum(expr for n in nurses for s in shifts if avail[n, s] > 0)',
+            'forall': 'constraint "forall": {"s": "shifts"} adds one row per element; optional "where"',
+        },
     }
 
 

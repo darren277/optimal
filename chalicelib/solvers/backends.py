@@ -13,7 +13,7 @@ class NumpyBackend:
     _FUNCS = {
         "sum": np.sum,
         "dot": np.dot,
-        "quad": lambda Q, v: float(np.asarray(v) @ np.asarray(Q) @ np.asarray(v)),
+        "quad": lambda Q, v: np.dot(np.asarray(v), np.dot(np.asarray(Q), np.asarray(v))),
         "exp": np.exp,
         "log": np.log,
         "log10": np.log10,

@@ -13,7 +13,7 @@ import numpy as np
 
 from chalicelib.expr import evaluate
 from chalicelib.solvers.backends import PulpBackend
-from chalicelib.solvers.common import build_env, make_result
+from chalicelib.solvers.common import build_env, constraint_rows, make_result
 
 DEFAULT_TIME_LIMIT_S = 25  # API Gateway gives up after 29s on synchronous calls
 _TMP_CBC = "/tmp/cbc"
@@ -71,9 +71,10 @@ def solve(problem):
     prob = pulp.LpProblem(name, sense)
 
     cat = {"continuous": pulp.LpContinuous, "integer": pulp.LpInteger, "binary": pulp.LpBinary}
+    flat = problem["flat"]
     lp_vars = [
-        pulp.LpVariable(f"v{i}", lowBound=v["lower"], upBound=v["upper"], cat=cat[v["type"]])
-        for i, v in enumerate(problem["variables"])
+        pulp.LpVariable(f"v{i}", lowBound=lo, upBound=hi, cat=cat[t])
+        for i, (lo, hi, t) in enumerate(zip(flat["lower"], flat["upper"], flat["type"]))
     ]
     env = build_env(problem, lp_vars, as_array=lambda xs: np.array(xs, dtype=object))
 
@@ -86,8 +87,8 @@ def solve(problem):
 
     n_rows = 0
     for i, c in enumerate(problem["constraints"]):
-        value = evaluate(c["expr"], env, backend)
-        for j, row in enumerate(np.atleast_1d(np.asarray(value, dtype=object)).ravel().tolist()):
+        rows, _ = constraint_rows(problem, c, env, backend)
+        for j, row in enumerate(rows):
             if not isinstance(row, (pulp.LpAffineExpression, pulp.LpVariable)):
                 row = pulp.LpAffineExpression(constant=float(row))
             label = f"c{i}_{j}"
@@ -110,6 +111,6 @@ def solve(problem):
         extra={
             "backend": type(solver).__name__,
             "rows": n_rows,
-            "is_mip": any(v["type"] != "continuous" for v in problem["variables"]),
+            "is_mip": any(t != "continuous" for t in flat["type"]),
         },
     )

@@ -52,11 +52,11 @@ Pick the engine with `meta.solver`:
 * **constraints** – SciPy convention: `ineq` means `expr >= 0`, `eq` means `expr == 0`. An expression
   that evaluates to a vector (e.g. `rhs - A @ x`) adds one row per element. Optional `name`.
 * **expressions** – `+ - * / ** @`, unary minus, indexing/slicing (`x[0]`, `x[1:4]`, `A[0, 1]`),
-  `pi`, `e`, and the functions `sum dot quad exp log log10 sqrt abs sin cos square`.
-  `pulp_cbc` rejects anything nonlinear in `x` with a 400 that says so.
+  `pi`, `e`, the functions `sum dot quad exp log log10 sqrt abs sin cos square len`, and generator
+  sums over sets (see *Indexed models*). `pulp_cbc` rejects anything nonlinear with a 400 that says so.
 * **initial_guess** (SciPy only, optional) – defaults to the midpoint of each variable's bounds.
-* **options** – SciPy: `maxiter`, `ftol`, `scale_objective`; PuLP: `time_limit` (s, default 25 –
-  API Gateway times out at 29 s), `mip_gap`, `verbose`.
+* **options** – SciPy: `maxiter`, `ftol`, `scale_objective`, `autodiff` (default true); PuLP:
+  `time_limit` (s, default 25 – API Gateway times out at 29 s), `mip_gap`, `verbose`.
 
 **Responses.** `400` for an invalid payload (`details` lists every problem found), `200` for any solver
 outcome, including `infeasible`/`unbounded`, and `500`/`502` for server or Lambda failures:
@@ -74,6 +74,96 @@ outcome, including `infeasible`/`unbounded`, and `500`/`502` for server or Lambd
 `status` is one of `optimal`, `feasible` (MILP stopped at a time/gap limit with an incumbent),
 `infeasible`, `unbounded`, `iteration_limit`, `not_solved`, `failed`.
 `GET /solvers` returns the same catalogue in machine-readable form.
+
+### Indexed models
+
+For anything with a natural index structure (nurses × shifts, plants × markets), declare **sets** and
+index variables and parameters by them instead of flattening by hand. Flat payloads keep working.
+
+```json
+{
+  "meta": {"problem_id": "nurse-roster", "solver": "pulp_cbc", "sense": "minimize"},
+  "sets": {"nurses": ["ann", "bob", "cat"], "shifts": ["am", "pm", "night"]},
+  "variables": [{"name": "assign", "index": ["nurses", "shifts"], "type": "binary"}],
+  "parameters": {
+    "cost": {"ann": 50, "bob": 42, "cat": 38},
+    "night_premium": 10,
+    "demand": {"index": ["shifts"], "values": [2, 1, 1]},
+    "avail": {"index": ["nurses", "shifts"], "values": {"cat": {"night": 0}}, "default": 1}
+  },
+  "objective": {"expr": "sum(cost[n] * assign[n, s] for n in nurses for s in shifts) + night_premium * sum(assign[n, 2] for n in nurses)"},
+  "constraints": [
+    {"type": "ineq", "expr": "sum(assign[n, s] for n in nurses) - demand[s]", "forall": {"s": "shifts"}, "name": "coverage"},
+    {"type": "ineq", "expr": "2 - sum(assign[n, :])", "forall": ["n in nurses"], "name": "max_shifts"},
+    {"type": "eq", "expr": "assign[n, s]", "forall": {"n": "nurses", "s": "shifts"}, "where": "avail[n, s] < 1", "name": "unavailable"}
+  ]
+}
+```
+
+* **sets** – a list of unique labels (strings or integers) or a size `n` (labels `0..n-1`).
+* **indexed variables** – `"index": ["nurses", "shifts"]` makes a block; use `assign[n, s]`,
+  `assign[n, :]`, or `sum(assign)`. Bounds and type apply to every element. `x` is still every scalar
+  variable flattened in declaration order (blocks row-major), which is what `initial_guess` follows.
+* **indexed parameters** – arrays in set order, `{"index": [...], "values": ..., "default": ...}`
+  where `values` is a nested list or a label-keyed object, or a bare label-keyed object when its keys
+  identify a single set at each level (otherwise give `index`).
+* **generator sums** – `sum(expr for n in nurses for s in shifts if avail[n, s] > 0)`. Loop variables
+  are integer positions, so they index arrays directly; `if` filters may compare numbers and indices
+  (`i != j`), never decision variables.
+* **forall** – `{"s": "shifts"}` (or `["s in shifts"]`) adds one row per element; several keys take
+  the cartesian product. Optional `where` filters rows.
+
+Results for blocks are nested by label, and `forall` constraints report a row per label (with
+`violated_rows` when something is violated):
+
+```json
+{
+  "status": "optimal",
+  "fun": 170.0,
+  "variables": {
+    "assign": {
+      "ann": {
+        "am": 0.0,
+        "pm": 0.0,
+        "night": 0.0
+      },
+      "bob": {
+        "am": 1.0,
+        "pm": 0.0,
+        "night": 1.0
+      },
+      "cat": {
+        "am": 1.0,
+        "pm": 1.0,
+        "night": 0.0
+      }
+    }
+  },
+  "constraints": [
+    {
+      "index": 0,
+      "name": "coverage",
+      "type": "ineq",
+      "value": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "satisfied": true,
+      "rows": 3,
+      "labels": [
+        "am",
+        "pm",
+        "night"
+      ]
+    }
+  ]
+}
+```
+
+SciPy computes exact gradients with built-in reverse-mode autodiff (`"gradients": "autodiff"` in the
+result), so models with a few hundred variables solve in seconds. If a SciPy problem turns out to be
+entirely linear, the result carries a `hint` to use `pulp_cbc`, which is exact and far faster.
 
 ## How to Use
 

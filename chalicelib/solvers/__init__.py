@@ -17,7 +17,7 @@ Result shape (all solvers)::
 """
 import time
 
-from chalicelib.expr import NonLinearError
+from chalicelib.expr import ExpressionError, NonLinearError
 from chalicelib.schema import PayloadError, validate_payload
 
 SOLVER_INFO = {
@@ -56,10 +56,10 @@ def solve(payload):
     started = time.perf_counter()
     try:
         result = _engine(problem["meta"]["solver"])(problem)
-    except NonLinearError as e:
+    except ExpressionError as e:  # includes NonLinearError
         raise PayloadError([f"{e}"]) from None
-    except (ValueError, IndexError, ZeroDivisionError, KeyError) as e:
-        # Shape mismatches, bad indices, etc. are the caller's to fix.
+    except (ValueError, IndexError, ZeroDivisionError, KeyError, TypeError) as e:
+        # Shape mismatches, bad indices, using a set as a number, etc. are the caller's to fix.
         raise PayloadError([f"could not evaluate problem: {type(e).__name__}: {e}"]) from None
     result["runtime_ms"] = round((time.perf_counter() - started) * 1000, 2)
     return result
