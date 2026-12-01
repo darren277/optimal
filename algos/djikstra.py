@@ -1,30 +1,49 @@
-""""""
+"""
+Dijkstra's shortest path, kept at its original call signature.
+
+The implementation lives in ``chalicelib/graph.py`` (used by ``POST /optimize`` with
+``"solver": "graph"``); this wrapper just adapts the old ``{node: {neighbour: weight}}`` input.
+The previous version here reset its heap every iteration, jumped to a neighbour while still
+iterating the current node's edges (KeyError on most graphs) and built paths with ``list(node)``,
+which splits multi-character names like "Vancouver,Canada" into single characters.
+"""
+import math
+import os
 import sys
-from heapq import heappush, heapify
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from chalicelib.graph import dijkstra as _dijkstra  # noqa: E402
 
 
-def djikstra(graph, src, dest):
-    inf = sys.maxsize
-    node_data = {key: {'cost': inf, 'pred': []} for key in graph.keys()}
-    node_data[src]['cost'] = 0
-    visited = []
-    temp = src
+def dijkstra(graph, src, dest, verbose=True):
+    """
+    Shortest path in a directed graph given as ``{node: {neighbour: weight}}`` (weights >= 0).
+    :return: (cost, path) -- (math.inf, None) when ``dest`` can't be reached.
+    """
+    adj = {u: list(nbrs.items()) for u, nbrs in graph.items()}
+    for nbrs in graph.values():
+        for v in nbrs:
+            adj.setdefault(v, [])
+    if any(w < 0 for nbrs in adj.values() for _, w in nbrs):
+        raise ValueError("Dijkstra needs non-negative weights; use bellman_ford in chalicelib/graph.py")
+    if src not in adj or dest not in adj:
+        raise KeyError(f"{src!r} or {dest!r} is not in the graph")
 
-    for i in range(len(node_data.keys())):
-        min_heap = []
-        heapify(min_heap)
-        if temp not in visited:
-            visited.append(temp)
-            for j in graph[temp]:
-                if j not in visited:
-                    cost = node_data[temp]['cost'] + graph[temp][j]
-                    if cost < node_data[j]['cost']:
-                        node_data[j]['cost'] = cost
-                        node_data[j]['pred'] = node_data[temp]['pred'] + list(temp)
-                    heappush(min_heap, (node_data[j]['cost'], j))
+    dist, pred, _ = _dijkstra(adj, src, [dest])
+    if dest not in dist:
+        cost, path = math.inf, None
+    else:
+        cost, path, x = dist[dest], [], dest
+        while x is not None:
+            path.append(x)
+            x = pred[x]
+        path.reverse()
 
-                    print("MIN HEAP:", min_heap)
-                    temp = min_heap[0][1]
+    if verbose:
+        print("Shortest Distance: " + str(cost))
+        print("Shortest Path: " + str(path))
+    return cost, path
 
-    print("Shortest Distance: " + str(node_data[dest]['cost']))
-    print("Shortest Path: " + str(node_data[dest]['pred'] + list(dest)))
+
+djikstra = dijkstra  # original (misspelled) name

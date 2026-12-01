@@ -1,0 +1,97 @@
+{
+  "resources": [
+    {
+      "name": "managed-layer",
+      "resource_type": "lambda_layer",
+      "layer_version_arn": "arn:aws:lambda:us-east-1:160751179089:layer:optimal-dev-managed-layer:73"
+    },
+    {
+      "name": "test_loading_scipy_func_role",
+      "resource_type": "iam_role",
+      "role_arn": "arn:aws:iam::160751179089:role/optimal-dev-test_loading_scipy_func",
+      "role_name": "optimal-dev-test_loading_scipy_func"
+    },
+    {
+      "name": "test_loading_scipy_func",
+      "resource_type": "lambda_function",
+      "lambda_arn": "arn:aws:lambda:us-east-1:160751179089:function:optimal-dev-test_loading_scipy_func"
+    },
+    {
+      "name": "llm_endpoint_func_role",
+      "resource_type": "iam_role",
+      "role_arn": "arn:aws:iam::160751179089:role/optimal-dev-llm_endpoint_func",
+      "role_name": "optimal-dev-llm_endpoint_func"
+    },
+    {
+      "name": "llm_endpoint_func",
+      "resource_type": "lambda_function",
+      "lambda_arn": "arn:aws:lambda:us-east-1:160751179089:function:optimal-dev-llm_endpoint_func"
+    },
+    {
+      "name": "optimize_role",
+      "resource_type": "iam_role",
+      "role_arn": "arn:aws:iam::160751179089:role/optimal-dev-optimize",
+      "role_name": "optimal-dev-optimize"
+    },
+    {
+      "name": "optimize",
+      "resource_type": "lambda_function",
+      "lambda_arn": "arn:aws:lambda:us-east-1:160751179089:function:optimal-dev-optimize"
+    },
+    {
+      "name": "optimize_scip_role",
+      "resource_type": "iam_role",
+      "role_arn": "arn:aws:iam::160751179089:role/optimal-dev-optimize_scip",
+      "role_name": "optimal-dev-optimize_scip"
+    },
+    {
+      "name": "optimize_scip",
+      "resource_type": "lambda_function",
+      "lambda_arn": "arn:aws:lambda:us-east-1:160751179089:function:optimal-dev-optimize_scip"
+    },
+    {
+      "name": "optimize_cpsat_role",
+      "resource_type": "iam_role",
+      "role_arn": "arn:aws:iam::160751179089:role/optimal-dev-optimize_cpsat",
+      "role_name": "optimal-dev-optimize_cpsat"
+    },
+    {
+      "name": "optimize_cpsat",
+      "resource_type": "lambda_function",
+      "lambda_arn": "arn:aws:lambda:us-east-1:160751179089:function:optimal-dev-optimize_cpsat"
+    },
+    {
+      "name": "api_handler_role",
+      "resource_type": "iam_role",
+      "role_arn": "arn:aws:iam::160751179089:role/optimal-dev-api_handler",
+      "role_name": "optimal-dev-api_handler"
+    },
+    {
+      "name": "api_handler",
+      "resource_type": "lambda_function",
+      "lambda_arn": "arn:aws:lambda:us-east-1:160751179089:function:optimal-dev"
+    },
+    {
+      "name": "rest_api",
+      "resource_type": "rest_api",
+      "rest_api_id": "iknaxd5pj9",
+      "rest_api_url": "https://iknaxd5pj9.execute-api.us-east-1.amazonaws.com/api/"
+    },
+    {
+      "name": "api_gateway_custom_domain",
+      "resource_type": "domain_name",
+      "hosted_zone_id": "Z2FDTNDATAQYW2",
+      "alias_domain_name": "d3qkl7ujyxad4z.cloudfront.net",
+      "certificate_arn": "arn:aws:acm:us-east-1:160751179089:certificate/6843cc0e-3df0-46ab-9026-461675f252fb",
+      "security_policy": "TLS_1_2",
+      "domain_name": "optimal.apphosting.services",
+      "api_mapping": [
+        {
+          "key": "/"
+        }
+      ]
+    }
+  ],
+  "schema_version": "2.0",
+  "backend": "api"
+}
