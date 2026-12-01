@@ -7,4 +7,5 @@ scipy
 # Keep in step with the deployed pulp_layer: PuLP 3+ no longer bundles the CBC binary.
 pulp==2.9.0
 sympy
+pyscipopt  # scip solver; bundles the SCIP libraries
 pytest
