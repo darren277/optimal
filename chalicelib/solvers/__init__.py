@@ -35,6 +35,15 @@ SOLVER_INFO = {
         "aliases": ["pulp", "cbc"],
         "options": {"time_limit": "seconds, default 25", "mip_gap": "relative gap, e.g. 0.01", "verbose": "bool"},
     },
+    "scip": {
+        "description": "LP, MILP, nonlinear and mixed-integer nonlinear programming (SCIP). Global optimum, "
+                       "including non-convex problems; slower than pulp_cbc on purely linear models and than "
+                       "scipy_slsqp on large smooth ones.",
+        "variable_types": ["continuous", "integer", "binary"],
+        "linear_only": False,
+        "aliases": ["pyscipopt", "scip_minlp"],
+        "options": {"time_limit": "seconds, default 25", "mip_gap": "relative gap, e.g. 0.01", "verbose": "bool"},
+    },
 }
 
 __all__ = ["solve", "PayloadError", "NonLinearError", "SOLVER_INFO", "validate_payload"]
@@ -47,6 +56,9 @@ def _engine(name):
     if name == "pulp_cbc":
         from chalicelib.solvers import pulp_lp
         return pulp_lp.solve
+    if name == "scip":
+        from chalicelib.solvers import scip_minlp
+        return scip_minlp.solve
     raise PayloadError([f"unknown solver {name!r}"])
 
 

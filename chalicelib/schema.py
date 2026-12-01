@@ -8,7 +8,7 @@ The original flat payload (what ``amt_nano.services.optimal.OptimalSchema`` send
 still valid as-is::
 
     {
-      "meta": {"problem_id": "...", "solver": "scipy_slsqp" | "pulp_cbc", "sense": "minimize" | "maximize"},
+      "meta": {"problem_id": "...", "solver": "scipy_slsqp" | "pulp_cbc" | "scip", "sense": "minimize" | "maximize"},
       "variables": [{"name": "x0", "lower": 0, "upper": 10, "type": "continuous"}, ...],
       "parameters": {"cost": [1.0, 2.0], "A": [[1, 2], [3, 4]], "budget": 100},
       "objective": {"expr": "dot(cost, x)"},
@@ -50,8 +50,10 @@ SOLVER_ALIASES = {
     "slsqp": "scipy_slsqp",
     "pulp": "pulp_cbc",
     "cbc": "pulp_cbc",
+    "pyscipopt": "scip",
+    "scip_minlp": "scip",
 }
-KNOWN_SOLVERS = ("scipy_slsqp", "pulp_cbc")
+KNOWN_SOLVERS = ("scipy_slsqp", "pulp_cbc", "scip")
 SENSES = {"minimize": "minimize", "min": "minimize", "maximize": "maximize", "max": "maximize"}
 VARIABLE_TYPES = ("continuous", "integer", "binary")
 CONSTRAINT_TYPES = ("ineq", "eq")
@@ -492,7 +494,8 @@ def validate_payload(payload):
         options = {}
 
     if solver == "scipy_slsqp" and any(b["type"] != "continuous" for b in blocks):
-        errors.append("scipy_slsqp only handles continuous variables; use solver 'pulp_cbc' for integer/binary variables")
+        errors.append("scipy_slsqp only handles continuous variables; use solver 'pulp_cbc' (linear) or "
+                      "'scip' (nonlinear) for integer/binary variables")
 
     if errors:
         raise PayloadError(errors)

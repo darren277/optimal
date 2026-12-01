@@ -90,7 +90,7 @@ def test_solvers_route(client):
     response = client.handle_request(method='GET', path='/solvers', headers={}, body='')
     assert response['statusCode'] == 200
     data = json.loads(response['body'])
-    assert set(data['solvers']) == {'scipy_slsqp', 'pulp_cbc'}
+    assert set(data['solvers']) == {'scipy_slsqp', 'pulp_cbc', 'scip'}
 
 
 def test_optimize_route_hypertension(client):
@@ -128,3 +128,21 @@ def test_optimize_route_infeasible_is_200_with_status(client):
     assert response['statusCode'] == 200
     data = json.loads(response['body'])
     assert data['status'] == 'infeasible' and data['success'] is False
+
+
+def test_scip_requests_go_to_their_own_lambda():
+    import app as app_module
+    assert app_module.solver_function_name('scip') == app_module.OPTIMIZE_SCIP_FUNCTION_NAME
+    assert app_module.solver_function_name('pulp_cbc') == app_module.OPTIMIZE_FUNCTION_NAME
+    assert app_module.solver_function_name('scipy_slsqp') == app_module.OPTIMIZE_FUNCTION_NAME
+
+
+def test_optimize_route_scip_minlp(client):
+    pytest.importorskip('pyscipopt')
+    payload = {'meta': {'solver': 'scip', 'sense': 'maximize'},
+               'variables': [{'name': 'a', 'type': 'integer', 'lower': 0, 'upper': 10}],
+               'objective': {'expr': '6*a - a**2'}}
+    response = _post_optimize(client, payload)
+    assert response['statusCode'] == 200, response['body']
+    data = json.loads(response['body'])
+    assert data['status'] == 'optimal' and data['variables']['a'] == 3.0 and data['fun'] == 9.0

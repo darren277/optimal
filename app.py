@@ -312,6 +312,12 @@ def unconstrained_optimization_route():
 #   "inprocess" -- solve inside this process (local `chalice local`, unit tests).
 OPTIMIZE_INVOKE_MODE = os.environ.get('OPTIMIZE_INVOKE_MODE', 'inprocess' if LOCAL else 'lambda')
 OPTIMIZE_FUNCTION_NAME = os.environ.get('OPTIMIZE_FUNCTION_NAME', 'optimal-dev-optimize')
+# SCIP lives in its own Lambda: SciPy + PuLP already use most of the 250 MB unzipped layer budget.
+OPTIMIZE_SCIP_FUNCTION_NAME = os.environ.get('OPTIMIZE_SCIP_FUNCTION_NAME', 'optimal-dev-optimize_scip')
+
+
+def solver_function_name(solver):
+    return OPTIMIZE_SCIP_FUNCTION_NAME if solver == 'scip' else OPTIMIZE_FUNCTION_NAME
 
 
 def _run_solver(payload):
@@ -329,6 +335,12 @@ def _run_solver(payload):
 
 @app.lambda_function(name='optimize')
 def optimize(event, context):
+    print('EVENT:', json.dumps(event)[:2000])
+    return _run_solver(event)
+
+
+@app.lambda_function(name='optimize_scip')
+def optimize_scip(event, context):
     print('EVENT:', json.dumps(event)[:2000])
     return _run_solver(event)
 
@@ -363,7 +375,7 @@ def optimize_route():
 
     # Validate here (pure Python, no NumPy) so bad payloads never cost a solver invocation.
     try:
-        validate_payload(payload)
+        problem = validate_payload(payload)
     except PayloadError as e:
         return error_response('Invalid payload', 400, details=e.errors)
 
@@ -372,7 +384,8 @@ def optimize_route():
     else:
         lambda_client = boto3.client('lambda')
         try:
-            response = lambda_client.invoke(FunctionName=OPTIMIZE_FUNCTION_NAME, InvocationType='RequestResponse',
+            response = lambda_client.invoke(FunctionName=solver_function_name(problem['meta']['solver']),
+                                            InvocationType='RequestResponse',
                                             Payload=json.dumps(payload, ensure_ascii=False).encode('utf-8'))
             outcome = json.loads(response['Payload'].read())
         except Exception as e:
